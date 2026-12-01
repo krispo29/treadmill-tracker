@@ -6,6 +6,7 @@ import {
   Timer, 
   MapPin, 
   Flame, 
+  Footprints,
   Play, 
   Square,
   Volume2,
@@ -309,44 +310,54 @@ export const GiantRunningHud: React.FC<GiantRunningHudProps> = ({
         </div>
       </div>
 
-      {/* Middle Row: Duration, Distance, Calories, Fat Burned */}
-      <div className="grid grid-cols-4 gap-2 sm:gap-3 my-1">
-        <div className="bg-white rounded-2xl border border-[#EDE6DC] p-2.5 sm:p-3 text-center shadow-cozy-sm">
+      {/* Middle Row: Duration, Distance, Estimated Steps, Calories, Elevation */}
+      <div className="grid grid-cols-5 gap-1.5 sm:gap-3 my-1">
+        <div className="bg-white rounded-2xl border border-[#EDE6DC] p-2 sm:p-3 text-center shadow-cozy-sm">
           <div className="flex items-center justify-center gap-1 text-[11px] text-[#8C827A] font-semibold mb-0.5">
             <Timer className="w-3.5 h-3.5 text-[#52796F]" />
             <span>เวลา</span>
           </div>
-          <div className="text-xl sm:text-3xl font-black digital-number text-[#2C2621]">
+          <div className="text-lg sm:text-3xl font-black digital-number text-[#2C2621]">
             {durationStr}
           </div>
         </div>
 
-        <div className="bg-white rounded-2xl border border-[#EDE6DC] p-2.5 sm:p-3 text-center shadow-cozy-sm">
+        <div className="bg-white rounded-2xl border border-[#EDE6DC] p-2 sm:p-3 text-center shadow-cozy-sm">
           <div className="flex items-center justify-center gap-1 text-[11px] text-[#8C827A] font-semibold mb-0.5">
             <MapPin className="w-3.5 h-3.5 text-[#52796F]" />
             <span>ระยะทาง</span>
           </div>
-          <div className="text-xl sm:text-3xl font-black digital-number text-[#2C2621]">
+          <div className="text-lg sm:text-3xl font-black digital-number text-[#2C2621]">
             {distanceKm} <span className="text-xs font-normal text-[#8C827A]">km</span>
           </div>
         </div>
 
-        <div className="bg-white rounded-2xl border border-[#EDE6DC] p-2.5 sm:p-3 text-center shadow-cozy-sm">
+        <div className="bg-white rounded-2xl border border-[#EDE6DC] p-2 sm:p-3 text-center shadow-cozy-sm">
+          <div className="flex items-center justify-center gap-1 text-[11px] text-[#8C827A] font-semibold mb-0.5">
+            <Footprints className="w-3.5 h-3.5 text-[#B67A28]" />
+            <span>ก้าว</span>
+          </div>
+          <div className="text-lg sm:text-3xl font-black digital-number text-[#2C2621]">
+            {Math.round(metrics.estimatedSteps).toLocaleString()}
+          </div>
+        </div>
+
+        <div className="bg-white rounded-2xl border border-[#EDE6DC] p-2 sm:p-3 text-center shadow-cozy-sm">
           <div className="flex items-center justify-center gap-1 text-[11px] text-[#8C827A] font-semibold mb-0.5">
             <Flame className="w-3.5 h-3.5 text-[#C46849]" />
             <span>แคลอรี่</span>
           </div>
-          <div className="text-xl sm:text-3xl font-black digital-number text-[#2C2621]">
+          <div className="text-lg sm:text-3xl font-black digital-number text-[#2C2621]">
             {caloriesStr} <span className="text-xs font-normal text-[#8C827A]">kcal</span>
           </div>
         </div>
 
-        <div className="bg-white rounded-2xl border border-[#EDE6DC] p-2.5 sm:p-3 text-center shadow-cozy-sm">
+        <div className="bg-white rounded-2xl border border-[#EDE6DC] p-2 sm:p-3 text-center shadow-cozy-sm">
           <div className="flex items-center justify-center gap-1 text-[11px] text-[#8C827A] font-semibold mb-0.5">
             <Mountain className="w-3.5 h-3.5 text-[#7C5A87]" />
             <span>ความสูง</span>
           </div>
-          <div className="text-xl sm:text-3xl font-black digital-number text-[#2C2621]">
+          <div className="text-lg sm:text-3xl font-black digital-number text-[#2C2621]">
             {Math.round(metrics.elevationGainMeters)} <span className="text-xs font-normal text-[#8C827A]">m</span>
           </div>
         </div>

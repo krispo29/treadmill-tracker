@@ -6,12 +6,14 @@ interface ScenicAchievementToastProps {
   queue: AchievementItem[];
   onDismiss: (id: string) => void;
   durationMs?: number;
+  positionClassName?: string;
 }
 
 export const ScenicAchievementToast: React.FC<ScenicAchievementToastProps> = ({ 
   queue, 
   onDismiss,
-  durationMs = 2800 
+  durationMs = 2800,
+  positionClassName = 'bottom-6 right-4 sm:right-6'
 }) => {
   const current = queue[0] ?? null;
   const currentId = current?.id;
@@ -89,7 +91,7 @@ export const ScenicAchievementToast: React.FC<ScenicAchievementToastProps> = ({
 
   return (
     <div 
-      className={`fixed bottom-6 right-4 sm:right-6 z-50 max-w-sm w-full select-none pointer-events-auto transition-all duration-200 ease-out ${
+      className={`fixed ${positionClassName} z-50 max-w-sm w-full select-none pointer-events-auto transition-all duration-200 ease-out ${
         isExiting 
           ? 'opacity-0 translate-y-4 scale-95 pointer-events-none' 
           : 'opacity-100 translate-y-0 scale-100 animate-in slide-in-from-bottom-5 duration-300'
@@ -101,9 +103,23 @@ export const ScenicAchievementToast: React.FC<ScenicAchievementToastProps> = ({
         <div className="absolute -top-10 -right-10 w-28 h-28 bg-[#F5BA42]/10 rounded-full blur-2xl pointer-events-none" />
 
         <div className="flex items-start gap-3">
-          {/* Big Glowing Achievement Icon Frame */}
-          <div className="relative shrink-0 w-12 h-12 sm:w-14 sm:h-14 rounded-2xl bg-gradient-to-br from-[#2D241C] to-[#161310] border border-[#E3B873]/50 flex items-center justify-center shadow-inner">
-            <span className="text-2xl sm:text-3xl filter drop-shadow-md">{current.icon}</span>
+          {/* Big Glowing Achievement Icon / Eki-Stamp Frame */}
+          <div
+            className={`relative shrink-0 w-12 h-12 sm:w-14 sm:h-14 flex items-center justify-center shadow-inner ${
+              current.customStampImg
+                ? 'rounded-full bg-[#FAF7F2] border-2 border-[#E3B873]/70 p-0.5 rotate-[-4deg]'
+                : 'rounded-2xl bg-gradient-to-br from-[#2D241C] to-[#161310] border border-[#E3B873]/50'
+            }`}
+          >
+            {current.customStampImg ? (
+              <img
+                src={current.customStampImg}
+                alt={current.title}
+                className="w-full h-full object-contain filter drop-shadow-sm"
+              />
+            ) : (
+              <span className="text-2xl sm:text-3xl filter drop-shadow-md">{current.icon}</span>
+            )}
             <div className="absolute -bottom-1 -right-1 w-4 h-4 rounded-full bg-[#F5BA42] flex items-center justify-center text-[9px] text-[#161310] font-black">
               ★
             </div>

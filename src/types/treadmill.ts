@@ -33,6 +33,7 @@ export interface TreadmillMetrics {
   elevationGainMeters: number; // Vertical climb in meters
   currentPaceSecPerKm: number; // Seconds per kilometer
   fatGramsBurned: number;    // Pure fat oxidized in grams
+  estimatedSteps: number;    // Estimated cumulative steps
   heartRate?: number;        // BPM (if sensor detected)
   cadence?: number;          // Steps per minute
 }

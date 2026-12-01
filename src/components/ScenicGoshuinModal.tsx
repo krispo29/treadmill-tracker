@@ -1,11 +1,25 @@
-import React, { useState } from 'react';
-import { X, Trophy, Lock, CheckCircle2, Gift, Sparkles } from 'lucide-react';
+import React, { useState, useEffect } from 'react';
+import { X, Trophy, Lock, CheckCircle2, Gift, Sparkles, MapPin, Timer } from 'lucide-react';
 import type { UserProfile } from '../types/treadmill';
+import {
+  CheckpointArtwork,
+  ScenicCheckpointPolaroidModal,
+} from './ScenicCheckpointPolaroidModal';
+import {
+  SCENIC_CHECKPOINTS,
+  formatSplitPace,
+  loadUnlockedCheckpoints,
+  type CheckpointSplitRecord,
+  type ScenicCheckpoint,
+  type ScenicStageId,
+} from '../services/scenicCheckpoints';
 import {
   ACHIEVEMENT_CATALOG,
   getUnlockedAchievementIds,
+  syncProfileAchievements,
   OMIYAGE_CATALOG,
   getUnlockedOmiyageIds,
+  syncProfileOmiyage,
 } from '../services/scenicAchievements';
 
 interface ScenicGoshuinModalProps {
@@ -13,6 +27,11 @@ interface ScenicGoshuinModalProps {
   onClose: () => void;
   sessionUnlockedIds: Set<string>;
   activeProfile?: UserProfile;
+  sessionCheckpointIds?: Set<string>;
+  sessionCheckpointSplits?: Record<string, CheckpointSplitRecord>;
+  currentDistanceMeters?: number;
+  currentSpeedKmh?: number;
+  onPreviewApproach?: (checkpoint: ScenicCheckpoint) => void;
 }
 
 export const ScenicGoshuinModal: React.FC<ScenicGoshuinModalProps> = ({
@@ -20,15 +39,50 @@ export const ScenicGoshuinModal: React.FC<ScenicGoshuinModalProps> = ({
   onClose,
   sessionUnlockedIds,
   activeProfile,
+  sessionCheckpointIds,
+  sessionCheckpointSplits = {},
+  currentDistanceMeters = 0,
+  currentSpeedKmh = 0,
+  onPreviewApproach,
 }) => {
-  const [mainTab, setMainTab] = useState<'goshuin' | 'omiyage'>('goshuin');
+  const [mainTab, setMainTab] = useState<'goshuin' | 'checkpoints' | 'omiyage'>('goshuin');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'unlocked' | 'locked'>('all');
+  const [checkpointStageFilter, setCheckpointStageFilter] = useState<'all' | ScenicStageId>('all');
+  const [selectedCheckpoint, setSelectedCheckpoint] = useState<ScenicCheckpoint | null>(null);
   const [omiyageRegion, setOmiyageRegion] = useState<string>('all');
+  const [syncedData, setSyncedData] = useState<{
+    profileId: string;
+    achIds: string[];
+    omiyageIds: string[];
+  } | null>(null);
+
+  useEffect(() => {
+    if (!isOpen || !activeProfile?.id) return;
+    const profileId = activeProfile.id;
+    let cancelled = false;
+    Promise.all([
+      syncProfileAchievements(profileId),
+      syncProfileOmiyage(profileId),
+    ])
+      .then(([achIds, omiyageIds]) => {
+        if (!cancelled) {
+          setSyncedData({ profileId, achIds, omiyageIds });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, activeProfile?.id]);
 
   if (!isOpen) return null;
 
-  const persistentUnlockedIds = new Set(getUnlockedAchievementIds(activeProfile?.id));
+  const activeSynced = activeProfile?.id && syncedData?.profileId === activeProfile.id ? syncedData : null;
+  const persistentUnlockedIds = new Set([
+    ...getUnlockedAchievementIds(activeProfile?.id),
+    ...(activeSynced ? activeSynced.achIds : []),
+  ]);
   const isUnlocked = (id: string) => persistentUnlockedIds.has(id) || sessionUnlockedIds.has(id);
 
   const totalCount = ACHIEVEMENT_CATALOG.length;
@@ -36,7 +90,10 @@ export const ScenicGoshuinModal: React.FC<ScenicGoshuinModalProps> = ({
   const progressPercent = Math.round((unlockedCount / totalCount) * 100);
 
   // Omiyage collections
-  const persistentOmiyageIds = new Set(getUnlockedOmiyageIds(activeProfile?.id));
+  const persistentOmiyageIds = new Set([
+    ...getUnlockedOmiyageIds(activeProfile?.id),
+    ...(activeSynced ? activeSynced.omiyageIds : []),
+  ]);
   const isOmiyageUnlocked = (id: string) => persistentOmiyageIds.has(id);
   const unlockedOmiyageCount = OMIYAGE_CATALOG.filter((o) => isOmiyageUnlocked(o.id)).length;
   const omiyageProgressPercent = Math.round((unlockedOmiyageCount / OMIYAGE_CATALOG.length) * 100);
@@ -77,33 +134,67 @@ export const ScenicGoshuinModal: React.FC<ScenicGoshuinModalProps> = ({
     return true;
   });
 
+  // Phase 15: 12 Checkpoints Stamp Collection & Best Split Tracking
+  const checkpointHistory = activeProfile?.id
+    ? loadUnlockedCheckpoints(activeProfile.id)
+    : {};
+  const isCheckpointUnlocked = (cp: ScenicCheckpoint) =>
+    Boolean(
+      checkpointHistory[cp.id] ||
+        sessionCheckpointIds?.has(cp.id) ||
+        sessionCheckpointSplits[cp.id] ||
+        currentDistanceMeters >= cp.distanceMeters
+    );
+  const unlockedCheckpointCount = SCENIC_CHECKPOINTS.filter(isCheckpointUnlocked).length;
+  const checkpointProgressPercent = Math.round(
+    (unlockedCheckpointCount / SCENIC_CHECKPOINTS.length) * 100
+  );
+  const filteredCheckpoints = SCENIC_CHECKPOINTS.filter((cp) =>
+    checkpointStageFilter === 'all' ? true : cp.stageId === checkpointStageFilter
+  );
+
   return (
+    <>
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/60 backdrop-blur-md animate-in fade-in duration-200 select-none">
       <div 
         className="relative w-full max-w-4xl max-h-[92vh] flex flex-col rounded-3xl bg-[#FAF7F2] border-2 border-[#E7DFD5] shadow-2xl text-[#2C2621] overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Japanese Accordion Book Header Texture */}
-        <div className="relative px-5 py-4 sm:px-8 sm:py-5 bg-gradient-to-r from-[#2C2621] via-[#38312B] to-[#2C2621] text-white flex items-center justify-between border-b-2 border-[#D4AF37]/50 shadow-md">
+        <div className="shrink-0 relative px-5 py-4 sm:px-8 sm:py-5 bg-gradient-to-r from-[#2C2621] via-[#38312B] to-[#2C2621] text-white flex flex-wrap items-center justify-between gap-3 border-b-2 border-[#D4AF37]/50 shadow-md">
           {/* Subtle gold accent line */}
           <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-[#E3B873] via-[#F5BA42] to-[#E3B873]" />
 
           <div className="flex items-center gap-3">
             <div className="w-10 h-10 sm:w-12 sm:h-12 rounded-2xl bg-[#D4AF37]/20 border border-[#D4AF37]/60 flex items-center justify-center text-xl sm:text-2xl shadow-inner">
-              {mainTab === 'goshuin' ? '📜' : '🎁'}
+              {mainTab === 'goshuin' ? '📜' : mainTab === 'checkpoints' ? '📍' : '🎁'}
             </div>
             <div>
               <div className="flex items-center gap-2">
                 <h3 className="text-base sm:text-xl font-black tracking-wide text-white flex items-center gap-1.5 font-serif">
-                  <span>{mainTab === 'goshuin' ? '御朱印帳' : 'お土産コレクション'}</span>
+                  <span>
+                    {mainTab === 'goshuin'
+                      ? '御朱印帳'
+                      : mainTab === 'checkpoints'
+                      ? '通過点スタンプ'
+                      : 'お土産コレクション'}
+                  </span>
                   <span className="text-[#D4AF37] text-xs sm:text-sm font-sans font-bold">
-                    • {mainTab === 'goshuin' ? 'GOSHUINCHO' : 'OMIYAGE CABINET'} {activeProfile ? `(${activeProfile.name})` : ''}
+                    •{' '}
+                    {mainTab === 'goshuin'
+                      ? 'GOSHUINCHO'
+                      : mainTab === 'checkpoints'
+                      ? '12 CHECKPOINTS'
+                      : 'OMIYAGE CABINET'}{' '}
+                    {activeProfile ? `(${activeProfile.name})` : ''}
                   </span>
                 </h3>
               </div>
               <p className="text-[11px] sm:text-xs text-[#D5CEC5]">
                 {mainTab === 'goshuin'
                   ? `สมุดสะสมตราประทับแห่งความเพียรของ ${activeProfile?.name || 'นักวิ่ง'} ${activeProfile?.avatar || '🏃‍♂️'}`
+                  : mainTab === 'checkpoints'
+                  ? 'สมุดตราประทับจุดเช็คพอยต์ 12 สถานี 4 เมืองญี่ปุ่น พร้อมสถิติเพซต่อด่านและของว่างประจำจุด'
                   : `ตู้ของที่ระลึกประจำถิ่น 4 ภูมิภาคญี่ปุ่น สุ่มรับเมื่อวิ่งผ่านจุดอีเวนต์ริมทาง`}
               </p>
             </div>
@@ -111,11 +202,11 @@ export const ScenicGoshuinModal: React.FC<ScenicGoshuinModalProps> = ({
 
           {/* Main Navigation Tabs */}
           <div className="flex items-center gap-2">
-            <div className="flex items-center gap-1 bg-black/40 p-1 rounded-2xl border border-white/10 text-xs">
+            <div className="flex flex-wrap items-center gap-1 bg-black/40 p-1 rounded-2xl border border-white/10 text-xs">
               <button
                 type="button"
                 onClick={() => setMainTab('goshuin')}
-                className={`px-3 py-1.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                className={`px-2.5 sm:px-3 py-1.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
                   mainTab === 'goshuin'
                     ? 'bg-[#D4AF37] text-[#2C2621] shadow-md'
                     : 'text-[#D5CEC5] hover:text-white'
@@ -126,8 +217,22 @@ export const ScenicGoshuinModal: React.FC<ScenicGoshuinModalProps> = ({
               </button>
               <button
                 type="button"
+                onClick={() => setMainTab('checkpoints')}
+                className={`px-2.5 sm:px-3 py-1.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                  mainTab === 'checkpoints'
+                    ? 'bg-[#3B664E] text-white shadow-md'
+                    : 'text-[#D5CEC5] hover:text-white'
+                }`}
+              >
+                <span>📍</span>
+                <span>
+                  จุดเช็คพอยต์ ({unlockedCheckpointCount}/{SCENIC_CHECKPOINTS.length})
+                </span>
+              </button>
+              <button
+                type="button"
                 onClick={() => setMainTab('omiyage')}
-                className={`px-3 py-1.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                className={`px-2.5 sm:px-3 py-1.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
                   mainTab === 'omiyage'
                     ? 'bg-[#C44536] text-white shadow-md'
                     : 'text-[#D5CEC5] hover:text-white'
@@ -149,7 +254,7 @@ export const ScenicGoshuinModal: React.FC<ScenicGoshuinModalProps> = ({
         </div>
 
         {/* Progress & Stats Bar */}
-        <div className="px-5 py-3 sm:px-8 sm:py-4 bg-[#F4EEE4] border-b border-[#EAE3D7] flex flex-wrap items-center justify-between gap-3">
+        <div className="shrink-0 px-5 py-3 sm:px-8 sm:py-4 bg-[#F4EEE4] border-b border-[#EAE3D7] flex flex-wrap items-center justify-between gap-3">
           {mainTab === 'goshuin' ? (
             <>
               {/* Unlocked Counter */}
@@ -209,6 +314,36 @@ export const ScenicGoshuinModal: React.FC<ScenicGoshuinModalProps> = ({
                 </button>
               </div>
             </>
+          ) : mainTab === 'checkpoints' ? (
+            <>
+              {/* Checkpoints Stats */}
+              <div className="flex items-center gap-3">
+                <div className="flex items-center gap-1.5 font-bold text-xs sm:text-sm text-[#2C2621]">
+                  <MapPin className="w-4 h-4 text-[#3B664E]" />
+                  <span>จุดแวะพัก 12 สถานี:</span>
+                  <span className="font-mono text-base font-black text-[#3B664E]">
+                    {unlockedCheckpointCount}
+                  </span>
+                  <span className="text-[#8C827A]">/ {SCENIC_CHECKPOINTS.length} จุด</span>
+                </div>
+                <span className="px-2 py-0.5 rounded-full bg-[#EAF4F1] text-[#3B664E] text-[10px] font-black font-mono border border-[#B8D8D0]">
+                  {checkpointProgressPercent}%
+                </span>
+              </div>
+
+              {/* Linear Progress Bar for Checkpoints */}
+              <div className="flex-1 min-w-[140px] max-w-xs h-2.5 bg-[#E2D9CC] rounded-full overflow-hidden shadow-inner">
+                <div
+                  className="h-full bg-gradient-to-r from-[#3B664E] to-[#D4AF37] transition-all duration-500 rounded-full"
+                  style={{ width: `${checkpointProgressPercent}%` }}
+                />
+              </div>
+
+              <div className="text-xs text-[#7A6E65] flex items-center gap-1.5 font-medium">
+                <Sparkles className="w-3.5 h-3.5 text-[#3B664E]" />
+                <span>แตะการ์ดจุดแวะเพื่อเปิดโพลารอยด์ & สถิติเพซ</span>
+              </div>
+            </>
           ) : (
             <>
               {/* Omiyage Stats */}
@@ -241,7 +376,7 @@ export const ScenicGoshuinModal: React.FC<ScenicGoshuinModalProps> = ({
         </div>
 
         {/* Sub-Category Tabs (Goshuin Category or Omiyage Region) */}
-        <div className="px-5 py-2.5 sm:px-8 bg-[#FAF7F2] border-b border-[#EAE3D7] flex items-center gap-1.5 overflow-x-auto">
+        <div className="shrink-0 px-5 py-2.5 sm:px-8 bg-[#FAF7F2] border-b border-[#EAE3D7] flex items-center gap-1.5 overflow-x-auto">
           {mainTab === 'goshuin' ? (
             categories.map((cat) => (
               <button
@@ -255,6 +390,22 @@ export const ScenicGoshuinModal: React.FC<ScenicGoshuinModalProps> = ({
               >
                 <span>{cat.icon}</span>
                 <span>{cat.label}</span>
+              </button>
+            ))
+          ) : mainTab === 'checkpoints' ? (
+            omiyageRegions.map((reg) => (
+              <button
+                key={reg.id}
+                type="button"
+                onClick={() => setCheckpointStageFilter(reg.id as 'all' | ScenicStageId)}
+                className={`px-3 py-1.5 rounded-2xl text-xs font-bold whitespace-nowrap transition-all cursor-pointer flex items-center gap-1.5 ${
+                  checkpointStageFilter === reg.id
+                    ? 'bg-[#3B664E] text-white border border-[#2D503D] shadow-cozy-sm'
+                    : 'bg-white/80 hover:bg-white text-[#7A6E65] border border-[#EDE6DC]'
+                }`}
+              >
+                <span>{reg.icon}</span>
+                <span>{reg.label}</span>
               </button>
             ))
           ) : (
@@ -306,18 +457,23 @@ export const ScenicGoshuinModal: React.FC<ScenicGoshuinModalProps> = ({
                       {/* The Hanko Stamp / Lock Icon */}
                       <div className="relative">
                         {unlocked ? (
-                          <div className="w-13 h-13 sm:w-14 sm:h-14 rounded-2xl border-2 border-[#C44536] bg-[#FDF4F2] flex items-center justify-center relative shadow-sm rotate-[-2deg]">
-                            {/* Inner double border for authentic Japanese Inkan stamp look */}
-                            <div className="absolute inset-1 border border-[#C44536]/40 rounded-xl pointer-events-none" />
-                            {item.customStampImg ? (
-                              <img src={item.customStampImg} alt={item.title} className="w-10 h-10 object-contain filter drop-shadow-sm" />
-                            ) : (
+                          item.customStampImg ? (
+                            <div className="w-13 h-13 sm:w-14 sm:h-14 rounded-full bg-[#FAF7F2] border border-[#E2D9CC] flex items-center justify-center relative shadow-sm rotate-[-4deg] p-0.5">
+                              <img src={item.customStampImg} alt={item.title} className="w-full h-full object-contain filter drop-shadow-sm" />
+                              <span className="absolute -bottom-0.5 -right-0.5 text-[8px] font-black px-1 rounded bg-[#C44536] text-white shadow-sm">
+                                済
+                              </span>
+                            </div>
+                          ) : (
+                            <div className="w-13 h-13 sm:w-14 sm:h-14 rounded-2xl border-2 border-[#C44536] bg-[#FDF4F2] flex items-center justify-center relative shadow-sm rotate-[-2deg]">
+                              {/* Inner double border for authentic Japanese Inkan stamp look */}
+                              <div className="absolute inset-1 border border-[#C44536]/40 rounded-xl pointer-events-none" />
                               <span className="text-2xl sm:text-3xl filter drop-shadow-sm">{item.icon}</span>
-                            )}
-                            <span className="absolute -bottom-1 -right-1 text-[8px] font-black px-1 rounded bg-[#C44536] text-white">
-                              済
-                            </span>
-                          </div>
+                              <span className="absolute -bottom-1 -right-1 text-[8px] font-black px-1 rounded bg-[#C44536] text-white">
+                                済
+                              </span>
+                            </div>
+                          )
                         ) : (
                           <div className="w-13 h-13 sm:w-14 sm:h-14 rounded-2xl border border-dashed border-[#C0B7A8] bg-[#EBE4D8] flex items-center justify-center text-lg text-[#8C827A]">
                             <Lock className="w-5 h-5 text-[#A0958B]" />
@@ -368,6 +524,170 @@ export const ScenicGoshuinModal: React.FC<ScenicGoshuinModalProps> = ({
                 </div>
               );
             })}
+          </div>
+        ) : mainTab === 'checkpoints' ? (
+          /* 12 SCENIC CHECKPOINTS STAMP ALBUM GRID (Phase 15) */
+          <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-8 bg-[#FAF7F2]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5 sm:gap-4.5">
+              {filteredCheckpoints.map((cp) => {
+                const unlocked = isCheckpointUnlocked(cp);
+                const historyRec = checkpointHistory[cp.id] ?? null;
+                const sessionSplit = sessionCheckpointSplits[cp.id] ?? null;
+                const bestPace =
+                  sessionSplit &&
+                  (!historyRec?.bestSplitPaceSecondsPerKm ||
+                    sessionSplit.splitPaceSecondsPerKm < historyRec.bestSplitPaceSecondsPerKm)
+                    ? sessionSplit.splitPaceSecondsPerKm
+                    : historyRec?.bestSplitPaceSecondsPerKm ?? null;
+                const visitCount =
+                  (historyRec?.visitCount ?? 0) +
+                  (sessionCheckpointIds?.has(cp.id) && !historyRec ? 1 : 0);
+                const metersRemaining = Math.max(0, Math.round(cp.distanceMeters - currentDistanceMeters));
+
+                return (
+                  <button
+                    key={cp.id}
+                    type="button"
+                    onClick={() => setSelectedCheckpoint(cp)}
+                    className={`group relative w-full text-left rounded-3xl p-4 transition-all duration-200 border flex flex-col justify-between cursor-pointer overflow-hidden ${
+                      unlocked
+                        ? 'bg-white border-[#E5DDD0] shadow-cozy hover:shadow-cozy-md hover:-translate-y-0.5'
+                        : 'bg-[#F5EFE6]/85 border-dashed border-[#DDD5C7] hover:border-[#3B664E]/50 hover:bg-[#FAF6EE]'
+                    }`}
+                  >
+                    {/* Top Stage Color Accent */}
+                    <div
+                      className="absolute top-0 left-0 right-0 h-1"
+                      style={{ backgroundColor: cp.stageAccent, opacity: unlocked ? 1 : 0.45 }}
+                    />
+
+                    <div className="w-full">
+                      {/* Header: Thumbnail Artwork + Index/Km Badge + Eki-Stamp */}
+                      <div className="flex items-start justify-between gap-2 mb-2.5 pt-0.5">
+                        <div className="relative">
+                          <div
+                            className="w-14 h-14 rounded-2xl border flex items-center justify-center relative shadow-sm overflow-hidden"
+                            style={{
+                              backgroundColor: cp.stageBgSoft,
+                              borderColor: unlocked ? cp.stageBorder : '#D5CEC5',
+                            }}
+                          >
+                            <CheckpointArtwork
+                              checkpoint={cp}
+                              containerClassName={`w-12 h-12 transition-transform duration-200 group-hover:scale-105 ${
+                                unlocked ? '' : 'grayscale opacity-55'
+                              }`}
+                              singleImgClassName={`w-12 h-12 object-contain transition-transform duration-200 group-hover:scale-105 ${
+                                unlocked ? '' : 'grayscale opacity-55'
+                              }`}
+                            />
+                            {unlocked ? (
+                              <span className="absolute -bottom-0.5 -right-0.5 text-[8px] font-black px-1 rounded bg-[#C44536] text-white shadow-sm">
+                                済
+                              </span>
+                            ) : (
+                              <div className="absolute inset-0 bg-[#FAF7F2]/35 flex items-center justify-center">
+                                <Lock className="w-4 h-4 text-[#7A6E65]" />
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex flex-col items-end gap-1">
+                          <div className="flex items-center gap-1">
+                            <span
+                              className="text-[10px] font-black px-2 py-0.5 rounded-full text-white"
+                              style={{ backgroundColor: cp.stageAccent }}
+                            >
+                              #{String(cp.globalIndex).padStart(2, '0')}
+                            </span>
+                            <span className="text-[10px] font-black font-mono px-2 py-0.5 rounded-full bg-[#F3EFE6] border border-[#E5DDD0] text-[#2C2621]">
+                              {cp.km.toFixed(1)} km
+                            </span>
+                          </div>
+                          {unlocked && (
+                            <div className="flex items-center gap-1 text-[10px] font-bold text-[#3B664E]">
+                              <img
+                                src={cp.stampSrc}
+                                alt={`${cp.stageName} Stamp`}
+                                className="w-5 h-5 object-contain opacity-90"
+                              />
+                              <span>ประทับตราแล้ว</span>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Title & Japanese Kanji */}
+                      <h4 className="font-black text-sm leading-snug text-[#2C2621] mb-0.5 flex items-center gap-1.5">
+                        <span>{cp.icon}</span>
+                        <span className="truncate">{cp.label}</span>
+                      </h4>
+                      <p className="text-[10px] font-serif text-[#8C827A] mb-2 truncate">
+                        {cp.nameJa} • {cp.stageName}
+                      </p>
+
+                      {/* Aid Station Treat Chip */}
+                      <div
+                        className="rounded-2xl px-2.5 py-1.5 border flex items-center gap-2 text-[11px]"
+                        style={{
+                          backgroundColor: unlocked ? cp.stageBgSoft : '#FAF7F2',
+                          borderColor: unlocked ? cp.stageBorder : '#E6DDD0',
+                        }}
+                      >
+                        <span className="text-base leading-none shrink-0">{cp.aidStationTreat.emoji}</span>
+                        <div className="min-w-0 flex-1">
+                          <div className="font-bold text-[#2C2621] truncate">
+                            {cp.aidStationTreat.name}
+                          </div>
+                          <div className="text-[9.5px] font-bold" style={{ color: cp.stageAccent }}>
+                            {cp.aidStationTreat.energyBoostLabel}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Card Footer: Split Pace Telemetry + Polaroid CTA */}
+                    <div className="w-full mt-3 pt-2.5 border-t border-[#F0EAE1] flex items-center justify-between gap-2 text-[10px]">
+                      {unlocked ? (
+                        <>
+                          <div className="flex items-center gap-2 text-[#5A5047] font-bold">
+                            {bestPace ? (
+                              <span className="inline-flex items-center gap-1 text-[#3B664E] font-mono font-black">
+                                <Timer className="w-3 h-3" />
+                                <span>{formatSplitPace(bestPace)}</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 text-[#3B664E] font-black">
+                                <CheckCircle2 className="w-3 h-3" />
+                                <span>ผ่านจุดนี้แล้ว</span>
+                              </span>
+                            )}
+                            {visitCount > 0 && (
+                              <span className="text-[#8C827A] font-medium">• {visitCount} ครั้ง</span>
+                            )}
+                          </div>
+                          <span className="text-[#C44536] font-black group-hover:underline shrink-0">
+                            ดูโพลารอยด์ →
+                          </span>
+                        </>
+                      ) : (
+                        <>
+                          <span className="text-[#8C827A] font-medium truncate">
+                            {metersRemaining > 0 && currentDistanceMeters > 0
+                              ? `อีก ${metersRemaining >= 1000 ? `${(metersRemaining / 1000).toFixed(2)} km` : `${metersRemaining} m`}`
+                              : `ระยะเป้าหมาย ${cp.km.toFixed(1)} km`}
+                          </span>
+                          <span className="text-[#7A6E65] font-bold group-hover:text-[#3B664E] shrink-0">
+                            ดูตัวอย่าง →
+                          </span>
+                        </>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
           </div>
         ) : (
           /* OMIYAGE CABINET SHOWCASE GRID (Ticket 3.2) */
@@ -458,7 +778,7 @@ export const ScenicGoshuinModal: React.FC<ScenicGoshuinModalProps> = ({
         )}
 
         {/* Footer */}
-        <div className="px-5 py-3 sm:px-8 bg-[#F4EEE4] border-t border-[#EAE3D7] flex items-center justify-between text-xs text-[#8C827A]">
+        <div className="shrink-0 px-5 py-3 sm:px-8 bg-[#F4EEE4] border-t border-[#EAE3D7] flex items-center justify-between text-xs text-[#8C827A]">
           <span className="text-[11px]">
             💡 ทริป: ตราประทับที่คุณสะสมได้จะปรากฏบน <span className="text-[#C44536] font-bold">โปสการ์ด (Scenic Postcard)</span> ตอนกดบันทึกภาพด้วย!
           </span>
@@ -472,5 +792,26 @@ export const ScenicGoshuinModal: React.FC<ScenicGoshuinModalProps> = ({
         </div>
       </div>
     </div>
+
+    {/* INTERACTIVE CHECKPOINT POLAROID DETAIL (Phase 15) */}
+    <ScenicCheckpointPolaroidModal
+      checkpoint={selectedCheckpoint}
+      currentDistanceMeters={currentDistanceMeters}
+      currentSpeedKmh={currentSpeedKmh}
+      sessionSplit={selectedCheckpoint ? sessionCheckpointSplits[selectedCheckpoint.id] ?? null : null}
+      historyRecord={selectedCheckpoint ? checkpointHistory[selectedCheckpoint.id] ?? null : null}
+      onPreviewApproach={
+        onPreviewApproach
+          ? (cp) => {
+              setSelectedCheckpoint(null);
+              onClose();
+              onPreviewApproach(cp);
+            }
+          : undefined
+      }
+      onClose={() => setSelectedCheckpoint(null)}
+      onSelectCheckpoint={(cp) => setSelectedCheckpoint(cp)}
+    />
+    </>
   );
 };

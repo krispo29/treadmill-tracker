@@ -21,7 +21,7 @@ export const DiagnosticDrawer: React.FC<DiagnosticDrawerProps> = ({ logs, onClea
   };
 
   return (
-    <div className="fixed bottom-0 left-0 right-0 z-50 bg-[#FAF7F2]/95 border-t border-[#EDE6DC] shadow-cozy-lg backdrop-blur-lg transition-all duration-300">
+    <div className="fixed bottom-0 left-0 right-0 z-40 bg-[#FAF7F2]/95 border-t border-[#EDE6DC] shadow-cozy-lg backdrop-blur-lg transition-all duration-300">
       {/* Bar Header */}
       <div
         className="max-w-7xl mx-auto px-4 py-2 flex items-center justify-between cursor-pointer hover:bg-[#F3EFE6] transition-colors"

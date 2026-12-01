@@ -6,6 +6,7 @@ import {
   Trash2, 
   Flame, 
   Mountain, 
+  Footprints,
   MapPin, 
   Timer, 
   Calendar,
@@ -21,7 +22,7 @@ import {
 import type { WorkoutRecord, DatabaseStats } from '../types/database';
 import type { UserProfile } from '../types/treadmill';
 import { neonDatabase } from '../services/neonDatabase';
-import { formatDuration, calculateAcsmCaloriesPerSecond, calculateFatGramsBurned } from '../services/calculations';
+import { formatDuration, calculateAcsmCaloriesPerSecond, calculateFatGramsBurned, calculateStepsForDistance, getWorkoutSteps } from '../services/calculations';
 import { WorkoutPostcardModal } from './WorkoutPostcardModal';
 
 interface HistoryAnalyticsModalProps {
@@ -53,6 +54,7 @@ export const HistoryAnalyticsModal: React.FC<HistoryAnalyticsModalProps> = ({
   const [editFatGrams, setEditFatGrams] = useState<string>('0');
   const [editAvgSpeed, setEditAvgSpeed] = useState<string>('5.0');
   const [editMaxIncline, setEditMaxIncline] = useState<number>(0);
+  const [editEstimatedSteps, setEditEstimatedSteps] = useState<string>('0');
   const [editNotes, setEditNotes] = useState<string>('');
   const [isSavingEdit, setIsSavingEdit] = useState<boolean>(false);
 
@@ -66,6 +68,7 @@ export const HistoryAnalyticsModal: React.FC<HistoryAnalyticsModalProps> = ({
     setEditFatGrams(w.fat_grams_burned.toFixed(1));
     setEditAvgSpeed(w.avg_speed_kmh.toFixed(1));
     setEditMaxIncline(w.max_incline || 0);
+    setEditEstimatedSteps(String(getWorkoutSteps(w)));
     setEditNotes(w.notes || '');
   };
 
@@ -88,6 +91,17 @@ export const HistoryAnalyticsModal: React.FC<HistoryAnalyticsModalProps> = ({
 
     const fat = calculateFatGramsBurned(cal, speed, incline);
     setEditFatGrams(fat.toFixed(1));
+
+    const steps = Math.round(
+      calculateStepsForDistance(
+        distMeters,
+        speed,
+        incline,
+        editingWorkout.user_height_cm || 170,
+        editingWorkout.user_gender || 'other'
+      )
+    );
+    setEditEstimatedSteps(String(steps));
   };
 
   const handleSaveEdit = async () => {
@@ -100,6 +114,7 @@ export const HistoryAnalyticsModal: React.FC<HistoryAnalyticsModalProps> = ({
     const elevation = parseFloat(editElevation) || 0;
     const fat = parseFloat(editFatGrams) || 0;
     const speed = parseFloat(editAvgSpeed) || 0;
+    const steps = Math.max(0, Math.round(parseFloat(editEstimatedSteps) || 0));
 
     const updated = await neonDatabase.updateWorkout(editingWorkout.id, {
       duration_seconds: totalSec,
@@ -109,6 +124,7 @@ export const HistoryAnalyticsModal: React.FC<HistoryAnalyticsModalProps> = ({
       fat_grams_burned: fat,
       avg_speed_kmh: speed,
       max_incline: editMaxIncline,
+      estimated_steps: steps,
       notes: editNotes,
     });
 
@@ -308,7 +324,7 @@ export const HistoryAnalyticsModal: React.FC<HistoryAnalyticsModalProps> = ({
         </div>
 
         {/* Aggregate Stats Summary Bar */}
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 mb-3.5 shrink-0">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 mb-3.5 shrink-0">
           <div className="p-3 rounded-2xl bg-[#FAF7F2] border border-[#EDE6DC]">
             <span className="text-[10px] uppercase font-bold text-[#8C827A] block">จำนวนครั้ง</span>
             <div className="text-xl sm:text-2xl font-black digital-number text-[#2C2621] mt-0.5">
@@ -320,6 +336,13 @@ export const HistoryAnalyticsModal: React.FC<HistoryAnalyticsModalProps> = ({
             <span className="text-[10px] uppercase font-bold text-[#8C827A] block">ระยะทางรวม</span>
             <div className="text-xl sm:text-2xl font-black digital-number text-[#52796F] mt-0.5">
               {stats.totalDistanceKm.toFixed(1)} <span className="text-xs text-[#8C827A] font-normal">km</span>
+            </div>
+          </div>
+
+          <div className="p-3 rounded-2xl bg-[#FAF7F2] border border-[#EDE6DC]">
+            <span className="text-[10px] uppercase font-bold text-[#8C827A] block">ก้าวรวม (Est.)</span>
+            <div className="text-xl sm:text-2xl font-black digital-number text-[#B67A28] mt-0.5">
+              {stats.totalSteps.toLocaleString()} <span className="text-xs text-[#8C827A] font-normal">ก้าว</span>
             </div>
           </div>
 
@@ -438,6 +461,10 @@ export const HistoryAnalyticsModal: React.FC<HistoryAnalyticsModalProps> = ({
                     <span className="flex items-center gap-1 font-mono">
                       <MapPin className="w-3.5 h-3.5 text-emerald-400" />
                       <span>{(w.distance_meters / 1000).toFixed(2)} km</span>
+                    </span>
+                    <span className="flex items-center gap-1 font-mono text-[#B67A28]">
+                      <Footprints className="w-3.5 h-3.5 text-[#B67A28]" />
+                      <span>~{getWorkoutSteps(w).toLocaleString()} ก้าว</span>
                     </span>
                     <span className="flex items-center gap-1 font-mono">
                       <Mountain className="w-3.5 h-3.5 text-indigo-400" />
@@ -680,6 +707,22 @@ export const HistoryAnalyticsModal: React.FC<HistoryAnalyticsModalProps> = ({
                     max="20"
                     value={editMaxIncline}
                     onChange={(e) => setEditMaxIncline(parseInt(e.target.value) || 0)}
+                    className="w-full bg-[#FAF7F2] border border-[#EDE6DC] rounded-xl px-3 py-2 font-mono text-sm font-bold outline-none text-[#2C2621]"
+                  />
+                </div>
+
+                {/* Estimated Steps */}
+                <div className="col-span-2 space-y-1">
+                  <label className="font-bold text-[#5A5047] flex items-center gap-1">
+                    <Footprints className="w-3.5 h-3.5 text-[#B67A28]" />
+                    <span>จำนวนก้าวโดยประมาณ (Estimated Steps)</span>
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="1"
+                    value={editEstimatedSteps}
+                    onChange={(e) => setEditEstimatedSteps(e.target.value)}
                     className="w-full bg-[#FAF7F2] border border-[#EDE6DC] rounded-xl px-3 py-2 font-mono text-sm font-bold outline-none text-[#2C2621]"
                   />
                 </div>

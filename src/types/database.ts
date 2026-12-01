@@ -11,6 +11,7 @@ export interface WorkoutRecord {
   avg_incline: number;
   max_incline: number;
   fat_grams_burned: number;
+  estimated_steps?: number;
   // Multi-Profile Tagging (No sign-up required)
   user_id?: string;
   user_name?: string;
@@ -31,4 +32,5 @@ export interface DatabaseStats {
   totalCalories: number;
   totalFatGrams: number;
   totalDurationSeconds: number;
+  totalSteps: number;
 }

@@ -5,13 +5,14 @@ import {
   Flame, 
   Gauge, 
   Mountain, 
+  Footprints,
   Check, 
   History, 
   X,
   Camera
 } from 'lucide-react';
 import type { WorkoutRecord } from '../types/database';
-import { formatDuration, getCalorieReward } from '../services/calculations';
+import { formatDuration, getCalorieReward, getWorkoutSteps } from '../services/calculations';
 import { audioCoach } from '../services/audioCoach';
 import { WorkoutPostcardModal } from './WorkoutPostcardModal';
 
@@ -125,6 +126,7 @@ export const WorkoutRecapModal: React.FC<WorkoutRecapModalProps> = ({
   const durationStr = formatDuration(record.duration_seconds);
   const distanceKm = (record.distance_meters / 1000).toFixed(2);
   const caloriesBurned = Math.round(record.calories_burned);
+  const estimatedSteps = getWorkoutSteps(record);
   const reward = getCalorieReward(caloriesBurned);
 
   return (
@@ -260,6 +262,17 @@ export const WorkoutRecapModal: React.FC<WorkoutRecapModalProps> = ({
             </span>
             <span className="text-[10px] text-[#8C827A] block font-medium">
               Pure Fat Burned
+            </span>
+          </div>
+
+          {/* Estimated Steps */}
+          <div className="col-span-2 sm:col-span-3 px-4 py-2.5 rounded-2xl bg-[#FDF6EA] border border-[#F0DFBE] flex items-center justify-between">
+            <span className="text-xs text-[#9A641F] font-bold flex items-center gap-2">
+              <Footprints className="w-4 h-4 text-[#B67A28]" />
+              <span>จำนวนก้าวโดยประมาณ (Estimated Steps)</span>
+            </span>
+            <span className="text-xl sm:text-2xl font-black digital-number text-[#9A641F]">
+              ~{estimatedSteps.toLocaleString()} <span className="text-xs font-semibold text-[#A66E22]">ก้าว</span>
             </span>
           </div>
         </div>

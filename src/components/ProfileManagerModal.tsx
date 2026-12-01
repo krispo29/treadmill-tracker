@@ -78,7 +78,7 @@ export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-md">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-stone-900/40 backdrop-blur-md">
       <div className="w-full max-w-xl bg-[#FFFDFB] border border-[#EDE6DC] rounded-3xl p-6 sm:p-7 shadow-cozy-lg relative max-h-[92vh] flex flex-col text-[#2C2621]">
         {/* Close Button */}
         <button
@@ -413,6 +413,40 @@ export const ProfileManagerModal: React.FC<ProfileManagerModalProps> = ({
                             setEditingProfile({ ...editingProfile, favoriteSpeeds: prev });
                           }}
                           className="w-full bg-[#FAF7F2] border border-[#EDE6DC] rounded-2xl px-2 py-2 text-center text-sm font-bold digital-number text-[#A66E22] focus:outline-none focus:border-[#DDA15E]"
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[11px] text-[#8C827A] block mb-1.5">
+                  ปุ่มลัดความชัน 4 ระดับ (Favorite Inclines 0 - 20)
+                </label>
+                <div className="grid grid-cols-4 gap-2">
+                  {[0, 1, 2, 3].map((idx) => {
+                    const defaults = [0, 2, 4, 6];
+                    const currentVal = (editingProfile.favoriteInclines && editingProfile.favoriteInclines[idx]) ?? defaults[idx];
+                    return (
+                      <div key={idx}>
+                        <span className="text-[10px] text-[#8C827A] block mb-1 text-center font-bold">
+                          ชัน {idx + 1}
+                        </span>
+                        <input
+                          type="number"
+                          min="0"
+                          max="20"
+                          step="1"
+                          value={currentVal}
+                          onChange={(e) => {
+                            const raw = parseInt(e.target.value, 10);
+                            const val = isNaN(raw) ? 0 : Math.min(20, Math.max(0, raw));
+                            const prev = editingProfile.favoriteInclines ? [...editingProfile.favoriteInclines] : [...defaults];
+                            prev[idx] = val;
+                            setEditingProfile({ ...editingProfile, favoriteInclines: prev });
+                          }}
+                          className="w-full bg-[#FAF7F2] border border-[#EDE6DC] rounded-2xl px-2 py-2 text-center text-sm font-bold digital-number text-[#C46849] focus:outline-none focus:border-[#C46849]"
                         />
                       </div>
                     );

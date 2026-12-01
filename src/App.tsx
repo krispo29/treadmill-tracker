@@ -4,6 +4,7 @@ import {
   MapPin, 
   Flame, 
   Mountain, 
+  Footprints,
   Maximize2, 
   Columns, 
   Tablet,
@@ -58,6 +59,7 @@ export const App: React.FC = () => {
     elevationGainMeters: 0,
     currentPaceSecPerKm: 0,
     fatGramsBurned: 0,
+    estimatedSteps: 0,
   });
 
   const [status, setStatus] = useState<ConnectionStatus>('disconnected');
@@ -187,10 +189,10 @@ export const App: React.FC = () => {
   const workoutStateRef = useRef(workoutState);
   workoutStateRef.current = workoutState;
 
-  // Sync weight whenever active profile changes
+  // Sync body metrics (weight, height, gender) whenever active profile changes
   useEffect(() => {
-    bluetoothService.setUserWeight(activeProfile.weightKg);
-  }, [activeProfile.weightKg]);
+    bluetoothService.setUserProfile(activeProfile);
+  }, [activeProfile.weightKg, activeProfile.heightCm, activeProfile.gender]);
 
   useEffect(() => {
     audioCoach.setPreferences(
@@ -382,7 +384,7 @@ export const App: React.FC = () => {
     localStorage.setItem('treadmill_active_profile_id', id);
     const chosen = profiles.find(p => p.id === id);
     if (chosen) {
-      bluetoothService.setUserWeight(chosen.weightKg);
+      bluetoothService.setUserProfile(chosen);
       setSaveSuccessMsg(`🏃 สลับคนวิ่งเป็น ${chosen.name} (${chosen.weightKg}kg) — สปีดโปรด: ${chosen.favoriteSpeeds?.join(', ') || '3, 5, 7, 9'} km/h`);
       setTimeout(() => setSaveSuccessMsg(null), 3500);
     }
@@ -435,13 +437,15 @@ export const App: React.FC = () => {
     bluetoothService.setIncline(inc);
   };
 
-  const handleStartTreadmill = (spd: number = 3.0) => {
+  const handleStartTreadmill = (spd: number = 3.0, openGiantHud: boolean = true) => {
     // If previous workout session was already saved, automatically reset for fresh run
     if (hasSavedCurrentSessionRef.current) {
       resetAfterWorkout();
     }
     bluetoothService.startTreadmill(spd);
-    setIsGiantHudOpen(true);
+    if (openGiantHud && !isScenicModalOpen) {
+      setIsGiantHudOpen(true);
+    }
   };
 
   const handleStopTreadmill = async () => {
@@ -574,6 +578,7 @@ export const App: React.FC = () => {
         avg_incline: computedAvgIncline,
         max_incline: Math.max(metrics.inclineLevel, maxInclineRef.current),
         fat_grams_burned: Number(metrics.fatGramsBurned.toFixed(1)),
+        estimated_steps: Math.round(metrics.estimatedSteps),
         user_id: activeProfile.id,
         user_name: activeProfile.name,
         user_avatar: activeProfile.avatar,
@@ -611,7 +616,8 @@ export const App: React.FC = () => {
       const distKm = (metrics.distanceMeters / 1000).toFixed(2);
       const timeFormatted = formatDuration(metrics.elapsedSeconds);
       const kcal = Math.round(metrics.caloriesBurned);
-      const successText = `✅ บันทึกอัตโนมัติเรียบร้อย! (${activeProfile.name}: ${distKm} km | ${timeFormatted} | ${kcal} kcal)`;
+      const stepsStr = Math.round(metrics.estimatedSteps).toLocaleString();
+      const successText = `✅ บันทึกอัตโนมัติเรียบร้อย! (${activeProfile.name}: ${distKm} km | ~${stepsStr} ก้าว | ${timeFormatted} | ${kcal} kcal)`;
 
       setSaveSuccessMsg(successText);
       setTimeout(() => setSaveSuccessMsg(null), 5000);
@@ -801,7 +807,7 @@ export const App: React.FC = () => {
           currentIncline={metrics.inclineLevel}
           onSetSpeed={handleSetSpeed}
           onSetIncline={handleSetIncline}
-          onStart={handleStartTreadmill}
+          onStart={(spd) => handleStartTreadmill(spd, true)}
           onStop={handleStopTreadmill}
           activeProfile={activeProfile}
           onUpdateFavorites={handleUpdateActiveFavorites}
@@ -823,7 +829,7 @@ export const App: React.FC = () => {
         <div className={`grid gap-4 ${
           compactMode 
             ? 'grid-cols-2' 
-            : 'grid-cols-2 sm:grid-cols-2 lg:grid-cols-4'
+            : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-5'
         }`}>
           {/* Time Duration */}
           <MetricCard
@@ -843,6 +849,16 @@ export const App: React.FC = () => {
             subtitle={`${Math.round(metrics.distanceMeters)} เมตร`}
             icon={<MapPin className="w-5 h-5" />}
             colorScheme="emerald"
+          />
+
+          {/* Estimated Steps */}
+          <MetricCard
+            title="จำนวนก้าว (Est. Steps)"
+            value={Math.round(metrics.estimatedSteps).toLocaleString()}
+            unit="STEPS"
+            subtitle={`ประมาณจากส่วนสูง ${activeProfile.heightCm} cm`}
+            icon={<Footprints className="w-5 h-5" />}
+            colorScheme="amber"
           />
 
           {/* Incline-Adjusted Calories */}
@@ -945,7 +961,7 @@ export const App: React.FC = () => {
         onSelectProfile={handleSelectProfile}
         onSetSpeed={handleSetSpeed}
         onSetIncline={handleSetIncline}
-        onStart={handleStartTreadmill}
+        onStart={(spd) => handleStartTreadmill(spd, true)}
         onStop={handleStopTreadmill}
         onOpenScenicView={() => setIsScenicModalOpen(true)}
         deviceName={deviceName}
@@ -957,10 +973,13 @@ export const App: React.FC = () => {
         onClose={() => setIsScenicModalOpen(false)}
         metrics={metrics}
         activeProfile={activeProfile}
+        profiles={profiles}
+        onSelectProfile={handleSelectProfile}
+        onOpenProfileManager={() => setIsProfileModalOpen(true)}
         goal={goal}
         onSetSpeed={handleSetSpeed}
         onSetIncline={handleSetIncline}
-        onStart={handleStartTreadmill}
+        onStart={(spd) => handleStartTreadmill(spd, false)}
         onStop={handleStopTreadmill}
         onOpenGiantHud={() => setIsGiantHudOpen(true)}
         deviceName={deviceName}

@@ -295,7 +295,7 @@ export const ACHIEVEMENT_CATALOG: AchievementItem[] = [
     icon: '⛩️',
     category: 'distance',
     tier: 'silver',
-    customStampImg: '/assets/scenic/stamp-kyoto-arashiyama.png',
+    customStampImg: '/assets/scenic/stamp-kyoto-arashiyama.png?v=20261115j',
     checkUnlock: (m) => m.distanceMeters >= 2500,
   },
   {
@@ -305,7 +305,7 @@ export const ACHIEVEMENT_CATALOG: AchievementItem[] = [
     icon: '🌸',
     category: 'distance',
     tier: 'gold',
-    customStampImg: '/assets/scenic/stamp-hokkaido-biei.png',
+    customStampImg: '/assets/scenic/stamp-hokkaido-biei.png?v=20261115j',
     checkUnlock: (m) => m.distanceMeters >= 5000,
   },
   {
@@ -315,7 +315,7 @@ export const ACHIEVEMENT_CATALOG: AchievementItem[] = [
     icon: '🏙️',
     category: 'distance',
     tier: 'platinum',
-    customStampImg: '/assets/scenic/stamp-tokyo-shinjuku.png',
+    customStampImg: '/assets/scenic/stamp-tokyo-shinjuku.png?v=20261115j',
     checkUnlock: (m) => m.distanceMeters >= 7500,
   },
   // --- NEW STAGE ENCOUNTERS ---
@@ -679,10 +679,14 @@ export const OMIYAGE_CATALOG: OmiyageItem[] = [
   },
 ];
 
+export function getProfileOmiyageStorageKey(profileId?: string): string {
+  const safeId = profileId && profileId.trim().length > 0 ? profileId.trim() : 'default';
+  return `scenic_omiyage_profile_${safeId}_v1`;
+}
+
 export function getUnlockedOmiyageIds(profileId?: string): string[] {
   try {
-    const safeId = profileId && profileId.trim().length > 0 ? profileId.trim() : 'default';
-    const key = `scenic_omiyage_profile_${safeId}_v1`;
+    const key = getProfileOmiyageStorageKey(profileId);
     const raw = localStorage.getItem(key);
     return raw ? JSON.parse(raw) : [];
   } catch {
@@ -695,11 +699,49 @@ export function saveUnlockedOmiyageId(profileId: string | undefined, omiyageId: 
     const current = new Set(getUnlockedOmiyageIds(profileId));
     current.add(omiyageId);
     const updated = Array.from(current);
-    const safeId = profileId && profileId.trim().length > 0 ? profileId.trim() : 'default';
-    const key = `scenic_omiyage_profile_${safeId}_v1`;
+    const key = getProfileOmiyageStorageKey(profileId);
     localStorage.setItem(key, JSON.stringify(updated));
+
+    // Asynchronously persist to Neon PostgreSQL per profile
+    if (profileId) {
+      neonDatabase.saveOmiyage(profileId, omiyageId).catch(() => {});
+    }
     return updated;
   } catch {
     return [];
+  }
+}
+
+/**
+ * Syncs unlocked Omiyage souvenirs between Neon PostgreSQL and localStorage for a specific profile
+ */
+export async function syncProfileOmiyage(profileId: string): Promise<string[]> {
+  if (!profileId) return getUnlockedOmiyageIds();
+  try {
+    const localIds = new Set(getUnlockedOmiyageIds(profileId));
+    const remoteIds = await neonDatabase.getOmiyage(profileId);
+
+    let hasNew = false;
+    for (const rId of remoteIds) {
+      if (!localIds.has(rId)) {
+        localIds.add(rId);
+        hasNew = true;
+      }
+    }
+
+    for (const lId of localIds) {
+      if (!remoteIds.includes(lId)) {
+        await neonDatabase.saveOmiyage(profileId, lId).catch(() => {});
+      }
+    }
+
+    const merged = Array.from(localIds);
+    if (hasNew) {
+      const key = getProfileOmiyageStorageKey(profileId);
+      localStorage.setItem(key, JSON.stringify(merged));
+    }
+    return merged;
+  } catch {
+    return getUnlockedOmiyageIds(profileId);
   }
 }

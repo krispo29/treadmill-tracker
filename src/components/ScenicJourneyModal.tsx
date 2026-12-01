@@ -12,6 +12,7 @@ import {
   Timer, 
   MapPin, 
   Flame, 
+  Footprints,
   Sparkles,
   Eye,
   EyeOff,
@@ -21,13 +22,14 @@ import {
   Camera,
   Ghost,
   Trophy,
-  Share2,
-  Download,
-  Smartphone,
-  Image as ImageIcon
+  ChevronDown,
+  Users,
+  UserPlus,
+  Check
 } from 'lucide-react';
 import type { TreadmillMetrics, UserProfile, WorkoutGoal } from '../types/treadmill';
-import { formatDuration, formatPace, getCalorieReward } from '../services/calculations';
+import type { WorkoutRecord } from '../types/database';
+import { formatDuration, formatPace, calculateStepsForDistance } from '../services/calculations';
 import { audioCoach } from '../services/audioCoach';
 import { scenicAudioEngine } from '../services/scenicAudioEngine';
 import {
@@ -41,10 +43,25 @@ import {
   OMIYAGE_CATALOG,
   saveUnlockedOmiyageId,
   getUnlockedOmiyageIds,
+  syncProfileOmiyage,
   type AchievementItem
 } from '../services/scenicAchievements';
 import { ScenicAchievementToast } from './ScenicAchievementToast';
 import { ScenicGoshuinModal } from './ScenicGoshuinModal';
+import { WorkoutPostcardModal } from './WorkoutPostcardModal';
+import { ScenicCheckpointPolaroidModal } from './ScenicCheckpointPolaroidModal';
+import {
+  SCENIC_CHECKPOINTS,
+  getCheckpointsByStage,
+  getCheckpointsForTargetKm,
+  getNextCheckpoint,
+  loadUnlockedCheckpoints,
+  recordCheckpointUnlock,
+  formatSplitPace,
+  type CheckpointSplitRecord,
+  type ScenicCheckpoint,
+  type UnlockedCheckpointHistoryItem,
+} from '../services/scenicCheckpoints';
 
 // Ticket 3.3: Elevation Segments along the Scenic Route
 export interface ElevationSegment {
@@ -90,7 +107,7 @@ export const SCENIC_STAGES: Record<StageId, StageConfig> = {
     accent: '#3B664E',
     tag: '🌊 เลียบหาด & ภูเขาไฟฟูจิ',
     description: 'เส้นทางเลียบหาด รับลมทะเลสดชื่น ชมวิวฟูจิซังและรถไฟโบราณ Enoden',
-    stampSrc: '/assets/scenic/prop-milestone-post.png',
+    stampSrc: '/assets/scenic/stamp-kamakura-coastal.png?v=20261115j',
   },
   kyoto: {
     id: 'kyoto',
@@ -100,7 +117,7 @@ export const SCENIC_STAGES: Record<StageId, StageConfig> = {
     accent: '#B85737',
     tag: '⛩️ ป่าไผ่ & ใบไม้เปลี่ยนสี',
     description: 'ข้ามสู่เมืองเก่า ร่มรื่นด้วยป่าไผ่ ซุ้มประตูศาลเจ้า และภูติทานูกิ',
-    stampSrc: '/assets/scenic/stamp-kyoto-arashiyama.png',
+    stampSrc: '/assets/scenic/stamp-kyoto-arashiyama.png?v=20261115j',
   },
   hokkaido: {
     id: 'hokkaido',
@@ -110,7 +127,7 @@ export const SCENIC_STAGES: Record<StageId, StageConfig> = {
     accent: '#6E5296',
     tag: '🌸 ทุ่งลาเวนเดอร์ & ขุนเขาหิมะ',
     description: 'เนินเขาดอกไม้หลากสีสดชื่น เทือกเขาหิมะไกลสุดตา และฟาร์มโคนม',
-    stampSrc: '/assets/scenic/stamp-hokkaido-biei.png',
+    stampSrc: '/assets/scenic/stamp-hokkaido-biei.png?v=20261115j',
   },
   tokyo: {
     id: 'tokyo',
@@ -120,9 +137,41 @@ export const SCENIC_STAGES: Record<StageId, StageConfig> = {
     accent: '#D97706',
     tag: '🏙️ โตเกียวทาวเวอร์ & ราเมนยาไต',
     description: 'แสงไฟนีออนอบอุ่นยามค่ำคืน ตู้กดน้ำสว่างไสว กลิ่นราเมนฉลองเข้าเส้นชัย',
-    stampSrc: '/assets/scenic/stamp-tokyo-shinjuku.png',
+    stampSrc: '/assets/scenic/stamp-tokyo-shinjuku.png?v=20261115j',
   },
 };
+
+interface StageRoadPalette {
+  embankment: Record<'night' | 'sunset' | 'day', string>;
+  surface: Record<'night' | 'sunset' | 'day', string>;
+  curb: Record<'night' | 'sunset' | 'day', string>;
+}
+
+const STAGE_ROAD_PALETTES: Record<StageId, StageRoadPalette> = {
+  kamakura: {
+    embankment: { night: '#132128', sunset: '#643828', day: '#3D5A47' },
+    surface: { night: '#293740', sunset: '#CE9674', day: '#EDE3D2' },
+    curb: { night: '#3F4C54', sunset: '#9E6E52', day: '#C7B191' },
+  },
+  kyoto: {
+    embankment: { night: '#142119', sunset: '#553D2A', day: '#37533B' },
+    surface: { night: '#272B2E', sunset: '#C39278', day: '#E3DCD0' },
+    curb: { night: '#39423B', sunset: '#8A6C52', day: '#B8B3A6' },
+  },
+  hokkaido: {
+    embankment: { night: '#151F24', sunset: '#5A4038', day: '#3B5F44' },
+    surface: { night: '#1F2735', sunset: '#5E464D', day: '#4E5866' },
+    curb: { night: '#303B4C', sunset: '#826B6E', day: '#9CA3AF' },
+  },
+  tokyo: {
+    embankment: { night: '#13111E', sunset: '#3A2438', day: '#2C283B' },
+    surface: { night: '#1B1B29', sunset: '#45374A', day: '#3A394A' },
+    curb: { night: '#2F3246', sunset: '#66566E', day: '#6B7280' },
+  },
+};
+
+const getRoadToneKey = (theme: ScenicTheme): 'night' | 'sunset' | 'day' =>
+  theme === 'night' ? 'night' : theme === 'sunset' ? 'sunset' : 'day';
 
 export const getStageForDistance = (distanceMeters: number): StageId => {
   if (distanceMeters >= 7500) return 'tokyo';
@@ -186,11 +235,481 @@ if (typeof CanvasRenderingContext2D !== 'undefined' && !CanvasRenderingContext2D
   };
 }
 
+type TopPopoverId = 'profile' | 'stage' | 'scene' | 'sound';
+
+const THEME_OPTIONS: { id: ScenicTheme; emoji: string; label: string; timeRange: string; title: string }[] = [
+  { id: 'sakura', emoji: '🌸', label: 'ซากุระ', timeRange: '06:00-11:00', title: 'หุบเขาซากุระ (เช้าตรู่ 06:00 - 11:00)' },
+  { id: 'countryside', emoji: '☕', label: 'ชนบท', timeRange: '11:00-17:00', title: 'ทุ่งหญ้าชนบท (กลางวัน 11:00 - 17:00)' },
+  { id: 'sunset', emoji: '🌅', label: 'ตะวันตกดิน', timeRange: '17:00-19:00', title: 'เลียบหาดอัสดง (ตะวันตกดิน 17:00 - 19:00)' },
+  { id: 'night', emoji: '🌙', label: 'คืนดาว', timeRange: '19:00-06:00', title: 'คืนดาวพราว (ค่ำคืน 19:00 - 06:00)' },
+];
+
+const WEATHER_OPTIONS: { id: ScenicWeather; emoji: string; label: string; activeClass: string; title: string }[] = [
+  { id: 'clear', emoji: '☀️', label: 'แจ่มใส', activeClass: 'bg-[#52796F] text-white border-[#52796F]', title: 'อากาศแจ่มใส (ตามธีมหลัก)' },
+  { id: 'rain', emoji: '🌧️', label: 'ฝนปรอย', activeClass: 'bg-[#4A7A96] text-white border-[#4A7A96]', title: 'ฝนตกปรอยๆ บรรยากาศอบอุ่น (Cozy Drizzle)' },
+  { id: 'mist', emoji: '🌫️', label: 'หมอก', activeClass: 'bg-[#6B7F8C] text-white border-[#6B7F8C]', title: 'หมอกยามเช้าลอยเรี่ยเขา (Morning Mist)' },
+  { id: 'autumn', emoji: '🍂', label: 'ใบไม้ร่วง', activeClass: 'bg-[#C46849] text-white border-[#C46849]', title: 'ลมใบไม้ร่วงสีทอง (Autumn Breeze)' },
+];
+
+const COMPANION_OPTIONS: { id: CompanionType; emoji: string; label: string; activeClass: string; title: string }[] = [
+  { id: 'shiba', emoji: '🐕', label: 'ชิบะ', activeClass: 'bg-[#C46849] text-white border-[#C46849]', title: 'น้องหมาชิบะ' },
+  { id: 'cat', emoji: '🐈', label: 'แมวส้ม', activeClass: 'bg-[#C46849] text-white border-[#C46849]', title: 'น้องแมวส้ม' },
+  { id: 'bunny', emoji: '🐰', label: 'กระต่าย', activeClass: 'bg-[#C46849] text-white border-[#C46849]', title: 'น้องกระต่าย' },
+  { id: 'none', emoji: '🏃', label: 'วิ่งเดี่ยว', activeClass: 'bg-[#52796F] text-white border-[#52796F]', title: 'วิ่งเดี่ยว' },
+];
+
+const CITY_ROUTE_STOPS: { id: StageId; label: string; emoji: string; startKm: number; endKm: number }[] = [
+  { id: 'kamakura', label: 'คามาคุระ', emoji: '🌊', startKm: 0, endKm: 2.5 },
+  { id: 'kyoto', label: 'เกียวโต', emoji: '⛩️', startKm: 2.5, endKm: 5.0 },
+  { id: 'hokkaido', label: 'ฮอกไกโด', emoji: '🌸', startKm: 5.0, endKm: 7.5 },
+  { id: 'tokyo', label: 'โตเกียว', emoji: '🏙️', startKm: 7.5, endKm: 10.0 },
+];
+
+const getSpriteGridCell = (index: number, cols: number, totalCells: number) => {
+  const safeIdx = ((index % totalCells) + totalCells) % totalCells;
+  return {
+    col: safeIdx % cols,
+    row: Math.floor(safeIdx / cols),
+  };
+};
+
+// Curated 15 clean sakura tree cells from the 4x4 sheet (excluding [2, 2] which has a cropped grass mound)
+const SAKURA_TREE_CELLS: ReadonlyArray<readonly [number, number]> = [
+  [0, 0], [1, 0], [2, 0], [3, 0],
+  [0, 1], [1, 1], [2, 1], [3, 1],
+  [0, 2], [1, 2], [3, 2],
+  [0, 3], [1, 3], [2, 3], [3, 3],
+];
+
+interface ScenicBannerItem {
+  id: string;
+  kind: 'stage' | 'omiyage' | 'checkpoint' | 'milestone' | 'info';
+  priority: number;
+  title: string;
+  subtitle?: string;
+  kicker?: string;
+  accent?: string;
+  stampSrc?: string;
+  imageSrc?: string;
+  checkpointId?: string;
+  emoji?: string;
+  durationMs: number;
+}
+
+type RunnerMovementState = 'idle' | 'walk' | 'run';
+
+interface RunnerSpriteSet {
+  runnerFemaleIdle: HTMLImageElement | null;
+  runnerFemaleWalk: HTMLImageElement | null;
+  runnerFemaleRun: HTMLImageElement | null;
+  runnerMaleIdle: HTMLImageElement | null;
+  runnerMaleWalk: HTMLImageElement | null;
+  runnerMaleRun: HTMLImageElement | null;
+}
+
+const RUNNER_WALK_THRESHOLD_KMH = 5.5;
+const RUNNER_IDLE_CYCLE = [0, 0, 0, 1, 1, 2, 2, 1, 1, 0, 0, 0, 0, 0, 3, 0] as const;
+const PET_IDLE_CYCLE = [4, 5, 4, 6, 4, 5, 4, 7] as const;
+
+const getRunnerMovementState = (speedKmh: number): RunnerMovementState => {
+  if (speedKmh <= 0.15) return 'idle';
+  if (speedKmh < RUNNER_WALK_THRESHOLD_KMH) return 'walk';
+  return 'run';
+};
+
+/** Resolve the character sprite sheet and column frame for the active gender and gait. */
+const resolveRunnerSpriteFrame = (
+  assets: RunnerSpriteSet,
+  gender: UserProfile['gender'] | undefined,
+  movement: RunnerMovementState,
+  phase: number,
+  idleTimeSec = 0
+): { sprite: HTMLImageElement | null; col: number } => {
+  const isMale = gender === 'male';
+  const idleImg = isMale ? (assets.runnerMaleIdle ?? assets.runnerFemaleIdle) : assets.runnerFemaleIdle;
+  const walkImg = isMale ? (assets.runnerMaleWalk ?? assets.runnerFemaleWalk) : assets.runnerFemaleWalk;
+  const runImg = isMale ? (assets.runnerMaleRun ?? assets.runnerFemaleRun) : assets.runnerFemaleRun;
+
+  if (movement === 'idle') {
+    const idleIdx = Math.floor(Math.max(0, idleTimeSec) * 5.5) % RUNNER_IDLE_CYCLE.length;
+    return { sprite: idleImg, col: RUNNER_IDLE_CYCLE[idleIdx] };
+  }
+  const stepFrame = Math.floor(phase / (Math.PI / 2)) % 4;
+  if (movement === 'walk') {
+    return { sprite: walkImg ?? runImg, col: stepFrame };
+  }
+  return { sprite: runImg, col: stepFrame };
+};
+
+/**
+ * Phase 14: Draw a Japanese Roadside Marathon Aid Station Booth & Nobori Banner Flag
+ * anchored onto the inclined promenade at the checkpoint's world distance.
+ */
+function drawCheckpointAidStationOnRoad(
+  ctx: CanvasRenderingContext2D,
+  cp: ScenicCheckpoint,
+  cpX: number,
+  roadY: number,
+  inclineAngle: number,
+  windTime: number,
+  theme: ScenicTheme,
+  isNearbyRunner: boolean,
+  drawGlowFn: (x: number, y: number, r: number, alpha: number) => void
+) {
+  ctx.save();
+  ctx.translate(cpX, roadY);
+  ctx.rotate(-inclineAngle);
+
+  // Soft ground contact shadow
+  ctx.fillStyle = 'rgba(28, 22, 18, 0.25)';
+  ctx.beginPath();
+  ctx.ellipse(0, 2, 34, 6.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Warm ambient paper lantern glow at dusk/night or when runner arrives
+  if (theme === 'night' || theme === 'sunset' || isNearbyRunner) {
+    const glowAlpha = theme === 'night' ? 0.52 : isNearbyRunner ? 0.36 : 0.24;
+    drawGlowFn(-16, -42, 46, glowAlpha);
+  }
+
+  // 1. Tall Japanese Nobori Banner Flag on right verge (rises clearly above cockpit dock)
+  const poleX = 34;
+  const poleH = 118;
+  const wave = Math.sin(windTime * 4.2 + cp.globalIndex) * 2.2;
+
+  ctx.strokeStyle = '#5D4037';
+  ctx.lineWidth = 2.6;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(poleX, 1);
+  ctx.lineTo(poleX, -poleH);
+  ctx.stroke();
+
+  // Top horizontal crossbar
+  ctx.beginPath();
+  ctx.moveTo(poleX, -poleH + 3);
+  ctx.lineTo(poleX - 34, -poleH + 3);
+  ctx.stroke();
+
+  // Flowing Nobori Banner Cloth tinted in stage accent
+  ctx.save();
+  ctx.fillStyle = cp.stageAccent;
+  ctx.strokeStyle = '#FAF7F2';
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+  ctx.moveTo(poleX - 2, -poleH + 4);
+  ctx.lineTo(poleX - 34, -poleH + 4);
+  ctx.quadraticCurveTo(poleX - 35 + wave, -poleH + 40, poleX - 33 + wave * 0.7, -poleH + 74);
+  ctx.lineTo(poleX - 2, -poleH + 74);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Cream emblem & km pill inside Nobori flag
+  ctx.fillStyle = '#FAF7F2';
+  ctx.beginPath();
+  ctx.roundRect(poleX - 31 + wave * 0.25, -poleH + 10, 27, 40, 5);
+  ctx.fill();
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.font = '13px ui-sans-serif, system-ui, sans-serif';
+  ctx.fillText(cp.icon, poleX - 17.5 + wave * 0.25, -poleH + 22);
+
+  ctx.fillStyle = '#2C2621';
+  ctx.font = 'bold 9px ui-monospace, monospace';
+  ctx.fillText(`${cp.km.toFixed(1)}k`, poleX - 17.5 + wave * 0.25, -poleH + 39);
+
+  ctx.fillStyle = '#FAF7F2';
+  ctx.font = 'bold 9px ui-sans-serif, system-ui, sans-serif';
+  ctx.fillText('休憩所', poleX - 17.5 + wave * 0.45, -poleH + 63);
+  ctx.restore();
+
+  // 2. Cedar Aid Station Table + Cream Runner + Noren Curtain Valance
+  ctx.fillStyle = '#6E4F3A';
+  ctx.fillRect(-26, -24, 5, 24);
+  ctx.fillRect(10, -24, 5, 24);
+
+  // Table top & white cloth
+  ctx.fillStyle = '#FAF7F2';
+  ctx.strokeStyle = '#5D4037';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.roundRect(-29, -29, 47, 10, 3);
+  ctx.fill();
+  ctx.stroke();
+
+  // Stage-accent Noren Valance Panels
+  ctx.fillStyle = cp.stageAccent;
+  ctx.fillRect(-27, -23, 43, 8);
+  ctx.strokeStyle = 'rgba(255,255,255,0.45)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(-12, -23);
+  ctx.lineTo(-12, -15);
+  ctx.moveTo(2, -23);
+  ctx.lineTo(2, -15);
+  ctx.stroke();
+
+  // Tiny hydration paper cups on the counter
+  for (let c = 0; c < 3; c++) {
+    const cupX = -20 + c * 9;
+    ctx.fillStyle = '#FFFFFF';
+    ctx.strokeStyle = cp.stageAccent;
+    ctx.lineWidth = 1;
+    ctx.fillRect(cupX, -35, 5.5, 6);
+    ctx.strokeRect(cupX, -35, 5.5, 6);
+  }
+
+  // Lantern pole on left edge of table
+  ctx.strokeStyle = '#4A3525';
+  ctx.lineWidth = 1.8;
+  ctx.beginPath();
+  ctx.moveTo(-25, -29);
+  ctx.lineTo(-25, -52);
+  ctx.lineTo(-18, -52);
+  ctx.stroke();
+
+  ctx.fillStyle = '#FFECB3';
+  ctx.strokeStyle = '#C44536';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.ellipse(-18, -46, 5, 6.5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  // 3. Hovering Washi Aid-Treat Medallion (cleanly left of Nobori flag with zero overlap)
+  const bob = Math.sin(windTime * 3.4 + cp.globalIndex) * 2.8;
+  const orbX = -20;
+  const orbY = -74 + bob;
+  ctx.save();
+  ctx.fillStyle = isNearbyRunner ? '#FFF8E7' : 'rgba(252, 248, 240, 0.94)';
+  ctx.strokeStyle = isNearbyRunner ? '#D4AF37' : cp.stageAccent;
+  ctx.lineWidth = isNearbyRunner ? 2.2 : 1.6;
+  ctx.beginPath();
+  ctx.arc(orbX, orbY, 14.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.font = '15px ui-sans-serif, system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(cp.aidStationTreat.emoji, orbX, orbY + 0.5);
+  ctx.restore();
+
+  ctx.restore();
+}
+
+/**
+ * Phase 14: Draw a Traditional Japanese Wooden Approach Signpost (道標) in the clear horizon space
+ * whenever the runner is within 120m of the next checkpoint.
+ */
+function drawCheckpointApproachSignpost(
+  ctx: CanvasRenderingContext2D,
+  cp: ScenicCheckpoint,
+  metersRemaining: number,
+  width: number,
+  height: number,
+  roadRightY: number,
+  windTime: number,
+  theme: ScenicTheme
+) {
+  if (metersRemaining < 1 || metersRemaining > 120) return;
+
+  const alpha = Math.min(1, (124 - metersRemaining) / 14);
+  if (alpha <= 0.04) return;
+
+  const isImminent = metersRemaining <= 25;
+  const cardW = Math.min(238, Math.max(194, width * 0.25));
+  const cardH = 72;
+  const cardX = Math.max(12, width - cardW - 18);
+  const cardY = Math.max(226, Math.min(roadRightY - 134, height * 0.47));
+  const pulse = isImminent ? 0.5 + 0.5 * Math.sin(windTime * 7) : 0;
+
+  ctx.save();
+  ctx.globalAlpha = alpha;
+
+  // Slender cedar post descending cleanly down toward the roadside shoulder
+  const postX = cardX + cardW * 0.72;
+  ctx.fillStyle = '#5D4037';
+  ctx.fillRect(postX - 3, cardY + cardH - 2, 6, Math.max(18, roadRightY - (cardY + cardH)));
+
+  // Soft shadow behind board
+  ctx.fillStyle = theme === 'night' ? 'rgba(10, 12, 22, 0.42)' : 'rgba(35, 28, 20, 0.2)';
+  ctx.beginPath();
+  ctx.roundRect(cardX + 3, cardY + 4, cardW, cardH, 12);
+  ctx.fill();
+
+  // Sloped Japanese Cedar Roof Cap (屋根)
+  ctx.fillStyle = '#5D4037';
+  ctx.strokeStyle = '#3E2723';
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(cardX - 5, cardY + 5);
+  ctx.lineTo(cardX + cardW * 0.5, cardY - 8);
+  ctx.lineTo(cardX + cardW + 5, cardY + 5);
+  ctx.lineTo(cardX + cardW + 2, cardY + 9);
+  ctx.lineTo(cardX - 2, cardY + 9);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+
+  // Warm Washi Signboard Body
+  ctx.fillStyle = 'rgba(252, 248, 240, 0.96)';
+  ctx.strokeStyle = isImminent
+    ? `rgba(217, 119, 6, ${0.75 + pulse * 0.25})`
+    : cp.stageAccent;
+  ctx.lineWidth = isImminent ? 2.2 : 1.6;
+  ctx.beginPath();
+  ctx.roundRect(cardX, cardY + 4, cardW, cardH - 4, 11);
+  ctx.fill();
+  ctx.stroke();
+
+  // Stage-colored left ribbon accent
+  ctx.fillStyle = cp.stageAccent;
+  ctx.beginPath();
+  ctx.roundRect(cardX + 5, cardY + 10, 4.5, cardH - 18, 2.25);
+  ctx.fill();
+
+  // Top Header Row: Distance Countdown Pill + Target Km
+  const badgeX = cardX + 14;
+  const badgeY = cardY + 11;
+  ctx.fillStyle = isImminent ? '#B3392B' : '#2D523E';
+  ctx.beginPath();
+  ctx.roundRect(badgeX, badgeY, 96, 17, 8.5);
+  ctx.fill();
+
+  ctx.fillStyle = '#FFFFFF';
+  ctx.font = 'bold 9.5px ui-monospace, monospace';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(`➔ อีก ${Math.round(metersRemaining)} m`, badgeX + 7, badgeY + 9);
+
+  ctx.fillStyle = '#7A6E65';
+  ctx.font = 'bold 9.5px ui-monospace, monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText(`${cp.km.toFixed(1)} km`, cardX + cardW - 10, badgeY + 9);
+
+  // Checkpoint Label
+  ctx.fillStyle = '#2C2621';
+  ctx.font = 'bold 11.5px ui-sans-serif, system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  const maxTextW = cardW - 24;
+  let titleStr = `${cp.icon} ${cp.label}`;
+  while (ctx.measureText(titleStr).width > maxTextW && titleStr.length > 8) {
+    titleStr = `${titleStr.slice(0, -2)}…`;
+  }
+  ctx.fillText(titleStr, cardX + 14, cardY + 37);
+
+  // Aid Treat Teaser
+  ctx.fillStyle = '#9A5B13';
+  ctx.font = '600 10px ui-sans-serif, system-ui, sans-serif';
+  let treatStr = `${cp.aidStationTreat.emoji} พักรับ: ${cp.aidStationTreat.name}`;
+  while (ctx.measureText(treatStr).width > maxTextW && treatStr.length > 8) {
+    treatStr = `${treatStr.slice(0, -2)}…`;
+  }
+  ctx.fillText(treatStr, cardX + 14, cardY + 51);
+
+  // Smooth bottom approach fill track (120m -> 0m)
+  const trackX = cardX + 14;
+  const trackY = cardY + cardH - 10;
+  const trackW = cardW - 24;
+  const fillRatio = Math.max(0.05, Math.min(1, (120 - metersRemaining) / 120));
+
+  ctx.fillStyle = '#EAE3D9';
+  ctx.beginPath();
+  ctx.roundRect(trackX, trackY, trackW, 3.5, 2);
+  ctx.fill();
+
+  ctx.fillStyle = isImminent ? '#D97706' : cp.stageAccent;
+  ctx.beginPath();
+  ctx.roundRect(trackX, trackY, trackW * fillRatio, 3.5, 2);
+  ctx.fill();
+
+  ctx.restore();
+}
+
+type ScenicEncounterKind = 'deer' | 'lantern' | 'tanuki' | 'cow' | 'tokyoCat';
+
+interface NearbyPetEncounter {
+  key: string;
+  kind: ScenicEncounterKind;
+  x: number;
+}
+
+const COMPANION_REACTION_BUBBLES: Record<Exclude<CompanionType, 'none'>, Record<ScenicEncounterKind, string>> = {
+  shiba: {
+    deer: '🐕 บ๊อก! กวาง!',
+    lantern: '🐾 แมวกวัก!',
+    tanuki: '🐕 ฟุดฟิด~!',
+    cow: '🐾 มอว์~!',
+    tokyoCat: '🐕 เหมียว~!',
+  },
+  cat: {
+    deer: '🐈 เมี๊ยว~?',
+    lantern: '✨ เพื่อนแมว!',
+    tanuki: '🐾 เมี๊ยว~!',
+    cow: '🐈 ตัวใหญ่จัง!',
+    tokyoCat: '💛 เมี๊ยวๆ!',
+  },
+  bunny: {
+    deer: '🐰 หูกระดิก!',
+    lantern: '🌸 น่ารัก!',
+    tanuki: '✨ จิ๊ดๆ!',
+    cow: '🐰 ฟุดฟิด~',
+    tokyoCat: '🐾 เมี๊ยว~',
+  },
+};
+
+/** Resolve companion pet sprite sheet cell: row 0 cols 0-3 run, cols 4-7 animated idle, row 1 cols 0-3 calm walk. */
+const resolveCompanionSpriteCell = (
+  assets: { petShiba: HTMLImageElement | null; petCat: HTMLImageElement | null; petBunny: HTMLImageElement | null },
+  companion: CompanionType,
+  movement: RunnerMovementState,
+  phase: number,
+  idleTimeSec = 0
+): { sprite: HTMLImageElement | null; col: number; row: number } => {
+  if (companion === 'none') {
+    return { sprite: null, col: 0, row: 0 };
+  }
+  const spriteMap: Record<Exclude<CompanionType, 'none'>, HTMLImageElement | null> = {
+    shiba: assets.petShiba,
+    cat: assets.petCat,
+    bunny: assets.petBunny,
+  };
+  const sprite = spriteMap[companion];
+  if (movement === 'idle') {
+    const idleIdx = Math.floor(Math.max(0, idleTimeSec) * 4.0) % PET_IDLE_CYCLE.length;
+    return { sprite, col: PET_IDLE_CYCLE[idleIdx], row: 0 };
+  }
+  const stepFrame = Math.floor(phase / (Math.PI / 2)) % 4;
+  return { sprite, col: stepFrame, row: movement === 'walk' ? 1 : 0 };
+};
+
+/** Pick the closest upcoming or beside roadside encounter for the companion pet to greet. */
+const pickCloserPetEncounter = (
+  current: NearbyPetEncounter | null,
+  candidateKey: string,
+  kind: ScenicEncounterKind,
+  candidateX: number,
+  runnerX: number
+): NearbyPetEncounter | null => {
+  const relX = candidateX - runnerX;
+  if (relX < -25 || relX > 125) return current;
+  if (!current || Math.abs(relX) < Math.abs(current.x - runnerX)) {
+    return { key: candidateKey, kind, x: candidateX };
+  }
+  return current;
+};
+
 interface ScenicJourneyModalProps {
   isOpen: boolean;
   onClose: () => void;
   metrics: TreadmillMetrics;
   activeProfile: UserProfile;
+  profiles?: UserProfile[];
+  onSelectProfile?: (id: string) => void;
+  onOpenProfileManager?: () => void;
   goal?: WorkoutGoal;
   onSetSpeed: (speed: number) => void;
   onSetIncline: (incline: number) => void;
@@ -222,11 +741,111 @@ interface RainRipple {
   active: boolean;
 }
 
+interface MicroFxParticle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  life: number;
+  maxLife: number;
+  kind: 'dust' | 'splash' | 'breath';
+  active: boolean;
+}
+
+const THEME_LAYER_FILTERS = {
+  landmark: {
+    night: 'brightness(0.68) saturate(0.85) hue-rotate(-10deg)',
+    sunset: 'brightness(0.95) saturate(1.15) hue-rotate(-8deg)',
+  },
+  mountain: {
+    night: 'brightness(0.65) saturate(0.85) hue-rotate(-10deg)',
+    sunset: 'brightness(0.92) saturate(1.15) hue-rotate(-8deg)',
+  },
+  hills: {
+    night: 'brightness(0.58) saturate(0.85) hue-rotate(-5deg)',
+    sunset: 'brightness(0.92) saturate(1.12) hue-rotate(-5deg)',
+  },
+  train: {
+    night: 'brightness(0.68) saturate(0.9)',
+    sunset: 'brightness(0.95) saturate(1.15) hue-rotate(-6deg)',
+  },
+  cloud: {
+    night: 'brightness(0.42) saturate(0.75) hue-rotate(-12deg)',
+    sunset: 'brightness(0.95) sepia(0.3) saturate(1.4) hue-rotate(-16deg)',
+  },
+} as const;
+
+const TOKYO_NEON_SIGNS: readonly [number, number, number, number, 'pink' | 'cyan' | 'vending'][] = [
+  [0.028, 0.806, 20, 7, 'cyan'],
+  [0.064, 0.725, 8, 18, 'pink'],
+  [0.190, 0.875, 16, 22, 'vending'],
+  [0.226, 0.785, 22, 10, 'pink'],
+  [0.250, 0.785, 14, 10, 'cyan'],
+  [0.264, 0.745, 7, 16, 'pink'],
+  [0.365, 0.892, 16, 22, 'vending'],
+  [0.528, 0.806, 20, 7, 'cyan'],
+  [0.564, 0.725, 8, 18, 'pink'],
+  [0.690, 0.875, 16, 22, 'vending'],
+  [0.726, 0.785, 22, 10, 'pink'],
+  [0.750, 0.785, 14, 10, 'cyan'],
+  [0.764, 0.745, 7, 16, 'pink'],
+  [0.865, 0.892, 16, 22, 'vending'],
+];
+
+const TOKYO_LIT_WINDOWS: readonly [number, number, number, number][] = [
+  [0.042, 0.422, 7, 4],
+  [0.130, 0.566, 12, 7],
+  [0.165, 0.656, 12, 8],
+  [0.340, 0.665, 16, 8],
+  [0.478, 0.665, 12, 8],
+  [0.565, 0.390, 8, 4],
+  [0.630, 0.566, 12, 7],
+  [0.665, 0.656, 12, 8],
+  [0.840, 0.665, 16, 8],
+  [0.978, 0.665, 12, 8],
+];
+
+const getThemeLayerFilter = (
+  theme: ScenicTheme,
+  layer: keyof typeof THEME_LAYER_FILTERS
+): string | null => {
+  if (theme === 'night') return THEME_LAYER_FILTERS[layer].night;
+  if (theme === 'sunset') return THEME_LAYER_FILTERS[layer].sunset;
+  return null;
+};
+
+const spawnMicroFx = (
+  pool: MicroFxParticle[],
+  kind: MicroFxParticle['kind'],
+  x: number,
+  y: number,
+  vx: number,
+  vy: number,
+  size: number,
+  maxLife: number
+) => {
+  const slot = pool.find((p) => !p.active);
+  if (!slot) return;
+  slot.kind = kind;
+  slot.x = x;
+  slot.y = y;
+  slot.vx = vx;
+  slot.vy = vy;
+  slot.size = size;
+  slot.life = 0;
+  slot.maxLife = maxLife;
+  slot.active = true;
+};
+
 export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
   isOpen,
   onClose,
   metrics,
   activeProfile,
+  profiles = [],
+  onSelectProfile,
+  onOpenProfileManager,
   goal,
   onSetSpeed,
   onSetIncline,
@@ -262,11 +881,11 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
   const [soundEnabled, setSoundEnabled] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  // Phase 3: Flow State Ambient Soundscape State
+  // Phase 3: Flow State Ambient Soundscape & Unified Top Popover State
   const [ambientSoundEnabled, setAmbientSoundEnabled] = useState(() => scenicAudioEngine.getIsEnabled());
   const [ambientVolume, setAmbientVolume] = useState(() => scenicAudioEngine.getVolume());
   const [ambientDucked, setAmbientDucked] = useState(() => scenicAudioEngine.getIsDucked());
-  const [showSoundMenu, setShowSoundMenu] = useState(false);
+  const [activeTopMenu, setActiveTopMenu] = useState<TopPopoverId | null>(null);
 
   // Ticket 2.1: 30fps Battery Saver / Low Power Throttle Mode
   const [targetFps, setTargetFps] = useState<30 | 60>(() => {
@@ -351,24 +970,91 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
   const [achievementQueue, setAchievementQueue] = useState<AchievementItem[]>([]);
   const unlockedInSessionRef = useRef<Set<string>>(new Set());
   const [unlockedCount, setUnlockedCount] = useState<number>(() => getUnlockedAchievementIds(activeProfile.id).length);
+  const [bannerQueue, setBannerQueue] = useState<ScenicBannerItem[]>([]);
+  const prevProfileIdRef = useRef<string>(activeProfile.id);
 
-  // Sync profile achievements whenever activeProfile changes
+  // Enqueue top-center banner with strict priority (stage=1, omiyage=2, milestone=3, info=4) so alerts never overlap
+  const enqueueBanner = useCallback((item: ScenicBannerItem) => {
+    setBannerQueue((prev) => {
+      if (item.kind === 'info') {
+        const rest = prev.filter((b, idx) => idx === 0 || b.kind !== 'info');
+        if (rest[0]?.kind === 'info') {
+          return [item, ...rest.slice(1)];
+        }
+        return [...rest, item].sort((a, b) => a.priority - b.priority).slice(0, 6);
+      }
+      if (prev.some((b) => b.id === item.id || (b.kind === item.kind && b.title === item.title))) {
+        return prev;
+      }
+      return [...prev, item].sort((a, b) => a.priority - b.priority).slice(0, 6);
+    });
+  }, []);
+
+  const dismissBanner = useCallback((id: string) => {
+    setBannerQueue((prev) => prev.filter((b) => b.id !== id));
+  }, []);
+
+  // Prevent underlying dashboard page from scrolling behind the fullscreen modal
   useEffect(() => {
+    if (!isOpen) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prevOverflow;
+    };
+  }, [isOpen]);
+
+  // Sync profile achievements & omiyage whenever activeProfile changes or modal opens
+  useEffect(() => {
+    let isCancelled = false;
+    const isProfileChanged = prevProfileIdRef.current !== activeProfile.id;
+    if (isProfileChanged) {
+      prevProfileIdRef.current = activeProfile.id;
+      unlockedInSessionRef.current.clear();
+      droppedOmiyageEncountersRef.current.clear();
+      setAchievementQueue([]);
+    }
+
     setUnlockedCount(getUnlockedAchievementIds(activeProfile.id).length);
+    setUnlockedCheckpointsHistory(loadUnlockedCheckpoints(activeProfile.id));
+    if (isProfileChanged) {
+      passedCheckpointsSessionRef.current.clear();
+      setSessionCheckpointSplits({});
+    }
     syncProfileAchievements(activeProfile.id).then((ids) => {
-      setUnlockedCount(ids.length);
+      if (!isCancelled) {
+        setUnlockedCount(ids.length);
+      }
     }).catch(() => {});
-  }, [activeProfile.id]);
+    syncProfileOmiyage(activeProfile.id).catch(() => {});
+
+    return () => {
+      isCancelled = true;
+    };
+  }, [activeProfile.id, isOpen]);
   const maxSpeedReachedRef = useRef<number>(0);
   const hasCapturedPostcardRef = useRef<boolean>(false);
   const [showGoshuinModal, setShowGoshuinModal] = useState<boolean>(false);
 
-  // Postcard Preview & Save Modal State (Instagram 9:16 Story & 3:2 Landscape)
-  const [postcardPreviewUrl, setPostcardPreviewUrl] = useState<string | null>(null);
-  const [postcardBlob, setPostcardBlob] = useState<Blob | null>(null);
-  const [postcardFileName, setPostcardFileName] = useState<string>('');
-  const [postcardFormat, setPostcardFormat] = useState<'story' | 'landscape'>('story');
-  const lastSnapshotCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  // Phase 13: Interactive Checkpoint Polaroid Card & Split Tracking State
+  const [selectedCheckpointModal, setSelectedCheckpointModal] = useState<ScenicCheckpoint | null>(null);
+  const [sessionCheckpointSplits, setSessionCheckpointSplits] = useState<Record<string, CheckpointSplitRecord>>({});
+  const [unlockedCheckpointsHistory, setUnlockedCheckpointsHistory] = useState<Record<string, UnlockedCheckpointHistoryItem>>(() =>
+    loadUnlockedCheckpoints(activeProfile.id)
+  );
+  const passedCheckpointsSessionRef = useRef<Set<string>>(new Set());
+  const prevCheckpointTrackRef = useRef<{
+    distM: number;
+    splitAnchorDistM: number;
+    splitAnchorSec: number;
+  }>({
+    distM: metrics.distanceMeters || 0,
+    splitAnchorDistM: 0,
+    splitAnchorSec: 0,
+  });
+
+  // Postcard Preview & Save Modal State (Unified with Animated WorkoutPostcardModal)
+  const [livePostcardRecord, setLivePostcardRecord] = useState<WorkoutRecord | null>(null);
 
   // Phase 2 & 5: Roadside Encounters Tracking Refs
   const encounteredDeerRef = useRef<boolean>(false);
@@ -394,12 +1080,19 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       : regionItems[Math.floor(Math.random() * regionItems.length)];
 
     saveUnlockedOmiyageId(activeProfile.id, candidate.id);
-    setMilestoneToast(`🎁 ได้รับของที่ระลึก: ${candidate.name} ${candidate.emoji} เก็บเข้าตู้สะสมแล้ว!`);
-    setTimeout(() => setMilestoneToast(null), 4500);
+    enqueueBanner({
+      id: `omiyage_${candidate.id}_${encounterId}`,
+      kind: 'omiyage',
+      priority: 2,
+      kicker: `ของที่ระลึกประจำถิ่น (${candidate.regionName})`,
+      title: `${candidate.emoji} ${candidate.name}`,
+      subtitle: 'เก็บเข้าตู้สะสม Goshuincho แล้ว!',
+      durationMs: 4500,
+    });
     if (ambientAudioCtxRef.current) {
       playSteamAchievementChime(ambientAudioCtxRef.current);
     }
-  }, [activeProfile.id]);
+  }, [activeProfile.id, enqueueBanner]);
 
   // Ticket 3.3: Auto-Incline Terrain Profile & Safety Warning Protocol
   const [autoInclineEnabled, setAutoInclineEnabled] = useState<boolean>(() => {
@@ -432,8 +1125,14 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
     if (inclineWarning) {
       cancelledSegmentDistRef.current = inclineWarning.segment.atDistanceM;
       setInclineWarning(null);
-      setMilestoneToast(`✕ ยกเลิกการปรับความชัน ${inclineWarning.segment.name}`);
-      setTimeout(() => setMilestoneToast(null), 3000);
+      enqueueBanner({
+        id: `info_incline_cancel_${inclineWarning.segment.atDistanceM}`,
+        kind: 'info',
+        priority: 4,
+        emoji: '✕',
+        title: `ยกเลิกการปรับความชัน ${inclineWarning.segment.name}`,
+        durationMs: 2800,
+      });
     }
   };
 
@@ -444,8 +1143,14 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       setTargetIncline(seg.incline);
       cancelledSegmentDistRef.current = seg.atDistanceM;
       setInclineWarning(null);
-      setMilestoneToast(`⛰️ ปรับความชันเป็นระดับ ${seg.incline} ตามภูมิประเทศ: ${seg.name}`);
-      setTimeout(() => setMilestoneToast(null), 3500);
+      enqueueBanner({
+        id: `info_incline_apply_${seg.atDistanceM}`,
+        kind: 'info',
+        priority: 4,
+        emoji: '⛰️',
+        title: `ปรับความชันเป็นระดับ ${seg.incline} ตามภูมิประเทศ: ${seg.name}`,
+        durationMs: 3200,
+      });
     }
   };
 
@@ -458,8 +1163,14 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       setTargetIncline(seg.incline);
       cancelledSegmentDistRef.current = seg.atDistanceM;
       setInclineWarning(null);
-      setMilestoneToast(`⛰️ ปรับความชันเป็นระดับ ${seg.incline} ตามภูมิประเทศ: ${seg.name}`);
-      setTimeout(() => setMilestoneToast(null), 3500);
+      enqueueBanner({
+        id: `info_incline_apply_${seg.atDistanceM}`,
+        kind: 'info',
+        priority: 4,
+        emoji: '⛰️',
+        title: `ปรับความชันเป็นระดับ ${seg.incline} ตามภูมิประเทศ: ${seg.name}`,
+        durationMs: 3200,
+      });
       return;
     }
 
@@ -468,7 +1179,20 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
     }, 1000);
 
     return () => clearTimeout(timer);
-  }, [inclineWarning, onSetIncline]);
+  }, [inclineWarning, onSetIncline, enqueueBanner]);
+
+  // Unified auto-dismiss timer for top-center banner queue (pauses automatically while inclineWarning is open)
+  const activeBanner = inclineWarning ? null : (bannerQueue[0] ?? null);
+  const activeBannerId = activeBanner?.id ?? null;
+  const activeBannerDurationMs = activeBanner?.durationMs ?? 0;
+
+  useEffect(() => {
+    if (!activeBannerId || activeBannerDurationMs <= 0) return;
+    const timer = setTimeout(() => {
+      dismissBanner(activeBannerId);
+    }, activeBannerDurationMs);
+    return () => clearTimeout(timer);
+  }, [activeBannerId, activeBannerDurationMs, dismissBanner]);
 
   // Check upcoming terrain elevation segments
   useEffect(() => {
@@ -492,16 +1216,12 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
 
   // Stage Tracking & Celebratory Announcement (Kamakura -> Kyoto -> Hokkaido -> Tokyo)
   const lastAcknowledgedStageRef = useRef<StageId>(getStageForDistance(metrics.distanceMeters || 0));
-  const [activeStageTransition, setActiveStageTransition] = useState<{
-    stage: StageConfig;
-    timestamp: number;
-  } | null>(null);
 
   // Stage Testing & Simulation Controls
-  const [showStageMenu, setShowStageMenu] = useState<boolean>(false);
   const [simulatedSpeed, setSimulatedSpeed] = useState<number>(0);
   const [previewStageId, setPreviewStageId] = useState<StageId | null>(null);
   const [previewDistance, setPreviewDistance] = useState<number | null>(null);
+  const [demoDistanceMeters, setDemoDistanceMeters] = useState<number | null>(null);
 
   const simulatedSpeedRef = useRef(simulatedSpeed);
   const previewStageIdRef = useRef(previewStageId);
@@ -529,25 +1249,58 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
     const dist = stageDistances[stageId];
     setPreviewStageId(stageId);
     setPreviewDistance(dist);
+    setDemoDistanceMeters(dist);
     lastAcknowledgedStageRef.current = stageId;
+    prevCheckpointTrackRef.current = {
+      distM: dist,
+      splitAnchorDistM: dist,
+      splitAnchorSec: metrics.elapsedSeconds,
+    };
     const stageCfg = SCENIC_STAGES[stageId];
-    setActiveStageTransition({
-      stage: stageCfg,
-      timestamp: Date.now(),
+    enqueueBanner({
+      id: `stage_${stageCfg.id}_${Date.now()}`,
+      kind: 'stage',
+      priority: 1,
+      kicker: `🎉 ข้ามเขตสู่เมืองใหม่ • ${stageCfg.rangeKm}`,
+      title: stageCfg.name,
+      subtitle: stageCfg.description,
+      accent: stageCfg.accent,
+      stampSrc: stageCfg.stampSrc,
+      durationMs: 6000,
     });
     if (soundEnabled) {
       playSteamAchievementChime(ambientAudioCtxRef.current);
     }
-    setTimeout(() => {
-      setActiveStageTransition((prev) => (prev?.stage.id === stageCfg.id ? null : prev));
-    }, 6000);
   };
 
   const handleResetToRealTreadmill = () => {
     setPreviewStageId(null);
     setPreviewDistance(metrics.distanceMeters);
     setSimulatedSpeed(0);
+    setDemoDistanceMeters(null);
     lastAcknowledgedStageRef.current = getStageForDistance(metrics.distanceMeters);
+    prevCheckpointTrackRef.current = {
+      distM: metrics.distanceMeters,
+      splitAnchorDistM: metrics.distanceMeters,
+      splitAnchorSec: metrics.elapsedSeconds,
+    };
+  };
+
+  const handlePreviewApproachCheckpoint = (cp: ScenicCheckpoint) => {
+    if (metrics.distanceMeters > 10) return;
+    const approachDist = Math.max(0, cp.distanceMeters - 45);
+    setPreviewStageId(cp.stageId);
+    setPreviewDistance(approachDist);
+    setDemoDistanceMeters(approachDist);
+    if (simulatedSpeed <= 0) {
+      setSimulatedSpeed(4.0);
+    }
+    lastAcknowledgedStageRef.current = cp.stageId;
+    prevCheckpointTrackRef.current = {
+      distM: approachDist,
+      splitAnchorDistM: approachDist,
+      splitAnchorSec: metrics.elapsedSeconds,
+    };
   };
 
   const handleDismissAchievement = useCallback((id: string) => {
@@ -563,6 +1316,7 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
   const companionRef = useRef(companion);
   const weatherRef = useRef(weather);
   const soundEnabledRef = useRef(soundEnabled);
+  const runnerGenderRef = useRef<UserProfile['gender']>(activeProfile.gender);
 
   // Synchronize refs safely in effect
   useEffect(() => {
@@ -573,11 +1327,19 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
     soundEnabledRef.current = soundEnabled;
     pacerEnabledRef.current = pacerEnabled;
     pacerSpeedRef.current = pacerSpeed;
+    runnerGenderRef.current = activeProfile.gender;
   });
 
   const handleTogglePacer = () => {
     const next = !pacerEnabled;
     setPacerEnabled(next);
+    if (next) {
+      // Start Ghost Pacer neck-and-neck from runner's current distance
+      animStateRef.current.pacerDistance = animStateRef.current.smoothDistance;
+    } else {
+      animStateRef.current.pacerDistance = 0;
+    }
+    setPacerDeltaDisplay(0);
     try {
       localStorage.setItem('scenic_pacer_enabled', next.toString());
     } catch {}
@@ -591,548 +1353,51 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
     } catch {}
   };
 
-  // Render 9:16 Vertical Instagram Story Card (1080 x 1920)
-  const drawStoryPostcard = (
-    postCanvas: HTMLCanvasElement,
-    pctx: CanvasRenderingContext2D,
-    sourceCanvas: HTMLCanvasElement
-  ) => {
-    postCanvas.width = 1080;
-    postCanvas.height = 1920;
-
-    // 1. Cozy Warm Cream Cardstock Gradient Background (#FAF7F2 to #F3ECE1)
-    const bgGrad = pctx.createLinearGradient(0, 0, 0, 1920);
-    bgGrad.addColorStop(0, '#FAF7F2');
-    bgGrad.addColorStop(1, '#F3ECE1');
-    pctx.fillStyle = bgGrad;
-    pctx.fillRect(0, 0, 1080, 1920);
-
-    // Outer double border
-    pctx.strokeStyle = '#E8DFD3';
-    pctx.lineWidth = 3;
-    pctx.strokeRect(32, 32, 1080 - 64, 1920 - 64);
-
-    pctx.strokeStyle = '#F2ECE4';
-    pctx.lineWidth = 1.5;
-    pctx.strokeRect(40, 40, 1080 - 80, 1920 - 80);
-
-    // 2. Top Header (Safe from Instagram top story UI)
-    pctx.textAlign = 'left';
-    pctx.textBaseline = 'middle';
-    pctx.fillStyle = '#52796F';
-    pctx.font = 'bold 22px "Cinzel", Georgia, serif';
-    pctx.fillText('🌿 TREADMILL STUDIO', 60, 115);
-
-    pctx.fillStyle = '#8C827A';
-    pctx.font = '600 15px ui-sans-serif, system-ui, sans-serif';
-    pctx.fillText('SCENIC RUN • JAPAN JOURNEY', 60, 145);
-
-    // Runner Profile badge on the right
-    pctx.textAlign = 'right';
-    pctx.fillStyle = '#2C2621';
-    pctx.font = 'bold 22px ui-sans-serif, system-ui, sans-serif';
-    pctx.fillText(`${activeProfile.avatar || '🏃‍♂️'} ${activeProfile.name || 'Mike'}`, 1080 - 60, 115);
-
-    const dateStr = new Date().toLocaleDateString('th-TH', { 
-      year: 'numeric', 
-      month: 'short', 
-      day: 'numeric', 
-      hour: '2-digit', 
-      minute: '2-digit' 
-    });
-    pctx.fillStyle = '#A0958B';
-    pctx.font = '14px ui-monospace, monospace';
-    pctx.fillText(dateStr, 1080 - 60, 145);
-
-    // 3. Scenic Photo Viewport (4:3 aspect ratio, 960 x 720)
-    const photoX = 60;
-    const photoY = 180;
-    const photoW = 960;
-    const photoH = 720;
-
-    // Drop shadow
-    pctx.save();
-    pctx.fillStyle = 'rgba(44, 38, 33, 0.08)';
-    pctx.beginPath();
-    pctx.roundRect(photoX + 5, photoY + 5, photoW, photoH, 24);
-    pctx.fill();
-    pctx.restore();
-
-    // Clip and draw scenic snapshot
-    pctx.save();
-    pctx.beginPath();
-    pctx.roundRect(photoX, photoY, photoW, photoH, 24);
-    pctx.clip();
-    pctx.drawImage(sourceCanvas, 0, 0, sourceCanvas.width, sourceCanvas.height, photoX, photoY, photoW, photoH);
-    pctx.restore();
-
-    pctx.strokeStyle = '#D9CFBF';
-    pctx.lineWidth = 2;
-    pctx.beginPath();
-    pctx.roundRect(photoX, photoY, photoW, photoH, 24);
-    pctx.stroke();
-
-    // 3.1 Postal Seal Stamp (Hanko 🗻 富士山)
-    const sealX = photoX + photoW - 90;
-    const sealY = photoY + 80;
-    pctx.save();
-    pctx.translate(sealX, sealY);
-    pctx.rotate(-0.06);
-
-    pctx.strokeStyle = '#C44536';
-    pctx.lineWidth = 2.5;
-    pctx.beginPath();
-    pctx.roundRect(-60, -45, 120, 90, 8);
-    pctx.stroke();
-
-    pctx.lineWidth = 1.2;
-    pctx.beginPath();
-    pctx.roundRect(-54, -40, 108, 80, 6);
-    pctx.stroke();
-
-    pctx.fillStyle = '#C44536';
-    pctx.font = '900 14px "Noto Serif JP", serif';
-    pctx.textAlign = 'center';
-    pctx.textBaseline = 'middle';
-    pctx.fillText('🗻 富士山', 0, -18);
-    pctx.font = 'bold 10px ui-sans-serif, system-ui, sans-serif';
-    pctx.fillText('SCENIC RUN', 0, 4);
-    pctx.font = 'bold 9px ui-monospace, monospace';
-    pctx.fillText(new Date().toLocaleDateString('ja-JP').replace(/\//g, '.'), 0, 22);
-    pctx.restore();
-
-    // 3.2 Goshuin Seal Stamp (if unlocked)
-    const latestAchId = Array.from(unlockedInSessionRef.current).pop() || getUnlockedAchievementIds(activeProfile.id)[0];
-    const latestAch = latestAchId ? ACHIEVEMENT_CATALOG.find((a) => a.id === latestAchId) : null;
-    if (latestAch) {
-      const achSealX = photoX + 90;
-      const achSealY = photoY + 80;
-      pctx.save();
-      pctx.translate(achSealX, achSealY);
-      pctx.rotate(0.06);
-
-      pctx.strokeStyle = '#B3392B';
-      pctx.lineWidth = 2.5;
-      pctx.beginPath();
-      pctx.roundRect(-60, -45, 120, 90, 8);
-      pctx.stroke();
-
-      pctx.lineWidth = 1.2;
-      pctx.beginPath();
-      pctx.roundRect(-54, -40, 108, 80, 6);
-      pctx.stroke();
-
-      pctx.fillStyle = '#B3392B';
-      pctx.font = 'bold 16px ui-sans-serif, system-ui, sans-serif';
-      pctx.textAlign = 'center';
-      pctx.textBaseline = 'middle';
-      pctx.fillText(`${latestAch.icon} 達成`, 0, -18);
-      pctx.font = 'bold 10px ui-sans-serif, system-ui, sans-serif';
-      pctx.fillText(latestAch.title.slice(0, 10), 0, 4);
-      pctx.font = 'bold 9px ui-monospace, monospace';
-      pctx.fillText('GOSHUIN SEAL', 0, 22);
-      pctx.restore();
-    }
-
-    // 4. Hero Primary Distance Card (Bold, huge numbers for Instagram Stories!)
-    const heroY = 930;
-    pctx.fillStyle = '#FFFFFF';
-    pctx.beginPath();
-    pctx.roundRect(photoX, heroY, photoW, 230, 24);
-    pctx.fill();
-
-    pctx.strokeStyle = '#EBE4DA';
-    pctx.lineWidth = 1.5;
-    pctx.stroke();
-
-    // Top accent bar
-    pctx.fillStyle = '#52796F';
-    pctx.beginPath();
-    pctx.roundRect(photoX, heroY, photoW, 6, [24, 24, 0, 0]);
-    pctx.fill();
-
-    pctx.textAlign = 'left';
-    pctx.textBaseline = 'top';
-    pctx.fillStyle = '#8C827A';
-    pctx.font = 'bold 15px ui-sans-serif, system-ui, sans-serif';
-    pctx.fillText('TOTAL DISTANCE • ระยะทางสะสม', photoX + 35, heroY + 28);
-
-    const distStr = (metrics.distanceMeters / 1000).toFixed(2);
-    pctx.fillStyle = '#2C2621';
-    pctx.font = '900 100px ui-monospace, monospace';
-    pctx.fillText(distStr, photoX + 30, heroY + 68);
-
-    const numWidth = pctx.measureText(distStr).width;
-    pctx.fillStyle = '#52796F';
-    pctx.font = '900 38px ui-sans-serif, system-ui, sans-serif';
-    pctx.fillText('KM', photoX + 35 + numWidth + 16, heroY + 125);
-
-    // Food reward badge inside hero card (right side)
-    const calReward = getCalorieReward(metrics.caloriesBurned);
-    const badgeW = 260;
-    const badgeH = 175;
-    const badgeX = photoX + photoW - badgeW - 25;
-    const badgeY = heroY + 28;
-
-    pctx.fillStyle = '#FDF6EA';
-    pctx.beginPath();
-    pctx.roundRect(badgeX, badgeY, badgeW, badgeH, 20);
-    pctx.fill();
-    pctx.strokeStyle = '#F0DFBE';
-    pctx.lineWidth = 1;
-    pctx.stroke();
-
-    pctx.textAlign = 'center';
-    pctx.font = '50px ui-sans-serif, system-ui, sans-serif';
-    pctx.fillText(calReward.emoji, badgeX + badgeW / 2, badgeY + 15);
-
-    pctx.fillStyle = '#9A641F';
-    pctx.font = 'bold 15px ui-sans-serif, system-ui, sans-serif';
-    pctx.fillText(calReward.foodName.slice(0, 15), badgeX + badgeW / 2, badgeY + 85);
-
-    pctx.fillStyle = '#B67A28';
-    pctx.font = '600 13px ui-sans-serif, system-ui, sans-serif';
-    pctx.fillText(`เบิร์น ${Math.round(metrics.caloriesBurned)} kcal`, badgeX + badgeW / 2, badgeY + 115);
-
-    // 5. Three Key Stats Badges (Time, Pace, Calories)
-    const statCardsY = 1185;
-    const statCardW = 300;
-    const statCardH = 185;
-    const statGap = 30;
-
-    const cards = [
-      {
-        icon: '⏱️',
-        label: 'เวลาวิ่ง (TIME)',
-        value: formatDuration(metrics.elapsedSeconds),
-        unit: '',
-        color: '#2C2621'
-      },
-      {
-        icon: '⚡',
-        label: 'เพซเฉลี่ย (PACE)',
-        value: formatPace(metrics.speedKmh > 0.5 ? 60 / metrics.speedKmh : 0),
-        unit: '/km',
-        color: '#B67A28'
-      },
-      {
-        icon: '🔥',
-        label: 'แคลอรี (KCAL)',
-        value: `${Math.round(metrics.caloriesBurned)}`,
-        unit: 'kcal',
-        color: '#B85737'
-      }
-    ];
-
-    cards.forEach((c, i) => {
-      const cx = photoX + i * (statCardW + statGap);
-      const cy = statCardsY;
-
-      pctx.fillStyle = '#FFFFFF';
-      pctx.beginPath();
-      pctx.roundRect(cx, cy, statCardW, statCardH, 20);
-      pctx.fill();
-
-      pctx.strokeStyle = '#EBE4DA';
-      pctx.lineWidth = 1.2;
-      pctx.stroke();
-
-      pctx.textAlign = 'center';
-      pctx.textBaseline = 'top';
-      pctx.fillStyle = '#8C827A';
-      pctx.font = 'bold 14px ui-sans-serif, system-ui, sans-serif';
-      pctx.fillText(`${c.icon} ${c.label}`, cx + statCardW / 2, cy + 24);
-
-      pctx.fillStyle = c.color;
-      pctx.font = 'bold 36px ui-monospace, monospace';
-      pctx.fillText(c.value, cx + statCardW / 2, cy + 68);
-
-      if (c.unit) {
-        pctx.fillStyle = '#A0958B';
-        pctx.font = 'bold 14px ui-sans-serif, system-ui, sans-serif';
-        pctx.fillText(c.unit, cx + statCardW / 2, cy + 124);
-      }
-    });
-
-    // 6. Journey Route & Story Details Card
-    const storyCardY = 1395;
-    const storyCardH = 265;
-    pctx.fillStyle = '#FFFFFF';
-    pctx.beginPath();
-    pctx.roundRect(photoX, storyCardY, photoW, storyCardH, 24);
-    pctx.fill();
-
-    pctx.strokeStyle = '#EBE4DA';
-    pctx.lineWidth = 1.5;
-    pctx.stroke();
-
-    pctx.textAlign = 'left';
-    pctx.textBaseline = 'top';
-    pctx.fillStyle = '#2C2621';
-    pctx.font = 'bold 20px "Cinzel", "Playfair Display", Georgia, serif';
-    pctx.fillText('JOURNEY MEMORIES • บันทึกการเดินทาง', photoX + 35, storyCardY + 28);
-
-    const curStageCfg = SCENIC_STAGES[getStageForDistance(metrics.distanceMeters)];
-    const themeThLabel = 
-      theme === 'sakura' ? 'ซากุระสปริง 🌸' : 
-      theme === 'countryside' ? 'ชนบทอบอุ่น 🌾' : 
-      theme === 'sunset' ? 'ตะวันตกดิน 🌅' : 'ราตรีใต้แสงดาว 🌌';
-    const companionThLabel = 
-      companion === 'shiba' ? '🐕 ชิบะนำทาง' : 
-      companion === 'cat' ? '🐈 แมวส้มแสนซน' : 
-      companion === 'bunny' ? '🐇 กระต่ายป่า' : '🏃‍♀️ วิ่งเดี่ยวพิชิตเป้าหมาย';
-    const weatherThLabel = 
-      weather === 'clear' ? 'แจ่มใส ☀️' : 
-      weather === 'rain' ? 'ฝนโปรยปราย 🌧️' : 
-      weather === 'mist' ? 'หมอกยามเช้า 🌫️' : 'ใบไม้ร่วง 🍂';
-
-    pctx.fillStyle = '#3B664E';
-    pctx.font = 'bold 18px ui-sans-serif, system-ui, sans-serif';
-    pctx.fillText(`📍 เส้นทาง: ${curStageCfg.name} (${curStageCfg.rangeKm})`, photoX + 35, storyCardY + 75);
-
-    pctx.fillStyle = '#5A5047';
-    pctx.font = '500 16px ui-sans-serif, system-ui, sans-serif';
-    pctx.fillText(`⛅ บรรยากาศ: ${themeThLabel}  •  สภาพอากาศ: ${weatherThLabel}`, photoX + 35, storyCardY + 118);
-
-    pctx.fillText(`🐾 เพื่อนร่วมทาง: ${companionThLabel}  •  โดย: ${activeProfile.name || 'Mike'}`, photoX + 35, storyCardY + 160);
-
-    pctx.fillStyle = '#8C827A';
-    pctx.font = '15px ui-sans-serif, system-ui, sans-serif';
-    pctx.fillText(`⛰️ ไต่ระดับความชัน: ${Math.round(metrics.elevationGainMeters)} m  •  เผาผลาญไขมันบริสุทธิ์: ${metrics.fatGramsBurned.toFixed(0)} g`, photoX + 35, storyCardY + 204);
-
-    // 7. Footer Watermark (Safe from bottom IG text field)
-    pctx.textAlign = 'center';
-    pctx.fillStyle = '#A0958B';
-    pctx.font = 'italic 15px ui-sans-serif, system-ui, sans-serif';
-    pctx.fillText('Treadmill Studio — Scenic Journey Edition • ออกกำลังกายไม่มีเบื่อ', 540, 1720);
-  };
-
-  // Render 3:2 Classic Landscape Postcard (1200 x 800)
-  const drawLandscapePostcard = (
-    postCanvas: HTMLCanvasElement,
-    pctx: CanvasRenderingContext2D,
-    sourceCanvas: HTMLCanvasElement
-  ) => {
-    postCanvas.width = 1200;
-    postCanvas.height = 800;
-
-    // 1. Postcard Base Canvas (Cozy Warm Wabi-Sabi Cream Cardstock #FAF7F2)
-    pctx.fillStyle = '#FAF7F2';
-    pctx.fillRect(0, 0, 1200, 800);
-
-    // Subtle textured border margin
-    pctx.strokeStyle = '#E7DFD5';
-    pctx.lineWidth = 2;
-    pctx.strokeRect(20, 20, 1160, 760);
-
-    // 2. Main Scenic Photo Inset (Polaroid Snapshot)
-    const photoX = 45;
-    const photoY = 45;
-    const photoW = 1110;
-    const photoH = 550;
-
-    // Photo drop shadow
-    pctx.save();
-    pctx.fillStyle = 'rgba(44, 38, 33, 0.08)';
-    pctx.fillRect(photoX + 4, photoY + 4, photoW, photoH);
-    pctx.restore();
-
-    // Draw scenic canvas snapshot into photo area
-    pctx.drawImage(sourceCanvas, 0, 0, sourceCanvas.width, sourceCanvas.height, photoX, photoY, photoW, photoH);
-
-    // Subtle thin photo inner border
-    pctx.strokeStyle = '#D9CFBF';
-    pctx.lineWidth = 1;
-    pctx.strokeRect(photoX, photoY, photoW, photoH);
-
-    // 3. Traditional Vermilion Red Postal Seal Stamp (Inkan / Hanko)
-    const sealX = photoX + photoW - 75;
-    const sealY = photoY + 70;
-    pctx.save();
-    pctx.translate(sealX, sealY);
-    pctx.rotate(-0.08);
-
-    pctx.strokeStyle = '#C44536';
-    pctx.lineWidth = 2.5;
-    pctx.beginPath();
-    pctx.roundRect(-55, -45, 110, 90, 8);
-    pctx.stroke();
-
-    pctx.lineWidth = 1.2;
-    pctx.beginPath();
-    pctx.roundRect(-50, -40, 100, 80, 6);
-    pctx.stroke();
-
-    pctx.fillStyle = '#C44536';
-    pctx.font = '900 13px "Noto Serif JP", serif';
-    pctx.textAlign = 'center';
-    pctx.textBaseline = 'middle';
-    pctx.fillText('🗻 富士山', 0, -18);
-    pctx.font = 'bold 9px ui-sans-serif, system-ui, sans-serif';
-    pctx.fillText('SCENIC RUN', 0, 4);
-    pctx.font = 'bold 8px ui-monospace, monospace';
-    pctx.fillText(new Date().toLocaleDateString('ja-JP').replace(/\//g, '.'), 0, 22);
-    pctx.restore();
-
-    // 3.5 Phase 3: Goshuin Achievement Seal Stamp (if any unlocked)
-    const latestAchId = Array.from(unlockedInSessionRef.current).pop() || getUnlockedAchievementIds(activeProfile.id)[0];
-    const latestAch = latestAchId ? ACHIEVEMENT_CATALOG.find((a) => a.id === latestAchId) : null;
-    if (latestAch) {
-      const achSealX = photoX + 75;
-      const achSealY = photoY + 70;
-      pctx.save();
-      pctx.translate(achSealX, achSealY);
-      pctx.rotate(0.06);
-
-      pctx.strokeStyle = '#B3392B';
-      pctx.lineWidth = 2.2;
-      pctx.beginPath();
-      pctx.roundRect(-55, -45, 110, 90, 8);
-      pctx.stroke();
-
-      pctx.lineWidth = 1.0;
-      pctx.beginPath();
-      pctx.roundRect(-50, -40, 100, 80, 6);
-      pctx.stroke();
-
-      pctx.fillStyle = '#B3392B';
-      pctx.font = 'bold 15px ui-sans-serif, system-ui, sans-serif';
-      pctx.textAlign = 'center';
-      pctx.textBaseline = 'middle';
-      pctx.fillText(`${latestAch.icon} 達成`, 0, -18);
-      pctx.font = 'bold 9px ui-sans-serif, system-ui, sans-serif';
-      pctx.fillText(latestAch.title.slice(0, 10), 0, 4);
-      pctx.font = 'bold 8px ui-monospace, monospace';
-      pctx.fillText('GOSHUIN SEAL', 0, 22);
-      pctx.restore();
-    }
-
-    // 4. Bottom Metadata Area
-    const metaBaseY = 635;
-    pctx.fillStyle = '#2C2621';
-    pctx.font = 'bold 26px "Cinzel", "Playfair Display", Georgia, serif';
-    pctx.textAlign = 'left';
-    pctx.textBaseline = 'top';
-    pctx.fillText('JOURNEY MEMORIES', 55, metaBaseY);
-
-    pctx.fillStyle = '#7A6E65';
-    pctx.font = '500 13px ui-sans-serif, system-ui, sans-serif';
-    const curStageCfg = SCENIC_STAGES[getStageForDistance(metrics.distanceMeters)];
-    const themeThLabel = theme === 'sakura' ? 'ซากุระสปริง' : theme === 'countryside' ? 'ชนบทอบอุ่น' : theme === 'sunset' ? 'ตะวันตกดิน' : 'ราตรีใต้แสงดาว';
-    const companionThLabel = companion === 'shiba' ? '🐕 ชิบะ' : companion === 'cat' ? '🐈 แมวส้ม' : companion === 'bunny' ? '🐇 กระต่าย' : '🏃‍♀️ วิ่งเดี่ยว';
-    pctx.fillText(`เส้นทาง: ${curStageCfg.name} (${curStageCfg.rangeKm})  •  บรรยากาศ: ${themeThLabel}  •  เพื่อนร่วมทาง: ${companionThLabel}  •  โดย ${activeProfile.name || 'Athlete'}`, 55, metaBaseY + 36);
-
-    const dateStr = new Date().toLocaleDateString('th-TH', { year: 'numeric', month: 'long', day: 'numeric', hour: '2-digit', minute: '2-digit' });
-    pctx.fillStyle = '#A0958B';
-    pctx.font = '11px ui-monospace, monospace';
-    pctx.fillText(`บันทึกเมื่อ: ${dateStr}`, 55, metaBaseY + 62);
-
-    // Right Side: 4 Elegant Metric Stat Badges
-    const statCardW = 105;
-    const statCardH = 68;
-    const statCards = [
-      { label: 'ระยะทาง', value: `${(metrics.distanceMeters / 1000).toFixed(2)}`, unit: 'km', color: '#3B664E' },
-      { label: 'เวลาวิ่ง', value: formatDuration(metrics.elapsedSeconds), unit: '', color: '#2C2621' },
-      { label: 'เพซเฉลี่ย', value: formatPace(metrics.speedKmh > 0.5 ? 60 / metrics.speedKmh : 0), unit: '/km', color: '#B67A28' },
-      { label: 'แคลอรี', value: `${Math.round(metrics.caloriesBurned)}`, unit: 'kcal', color: '#B85737' }
-    ];
-
-    const startStatX = 1200 - 55 - (statCards.length * (statCardW + 12));
-    statCards.forEach((c, idx) => {
-      const cx = startStatX + idx * (statCardW + 12);
-      const cy = metaBaseY;
-
-      pctx.fillStyle = '#FFFFFF';
-      pctx.beginPath();
-      pctx.roundRect(cx, cy, statCardW, statCardH, 12);
-      pctx.fill();
-
-      pctx.strokeStyle = '#EBE4DA';
-      pctx.lineWidth = 1.2;
-      pctx.stroke();
-
-      pctx.fillStyle = '#8C827A';
-      pctx.font = 'bold 9px ui-sans-serif, system-ui, sans-serif';
-      pctx.textAlign = 'center';
-      pctx.fillText(c.label, cx + statCardW / 2, cy + 18);
-
-      pctx.fillStyle = c.color;
-      pctx.font = 'bold 17px ui-monospace, monospace';
-      pctx.fillText(c.value, cx + statCardW / 2, cy + 40);
-
-      if (c.unit) {
-        pctx.fillStyle = '#A0958B';
-        pctx.font = '8px ui-sans-serif, system-ui, sans-serif';
-        pctx.fillText(c.unit, cx + statCardW / 2, cy + 54);
-      }
-    });
-
-    // Bottom Watermark
-    pctx.fillStyle = '#C2B7AA';
-    pctx.font = 'italic 10px ui-sans-serif, system-ui, sans-serif';
-    pctx.textAlign = 'right';
-    pctx.fillText('Treadmill Tracker — Scenic Journey Edition', 1140, 765);
-  };
-
-  // Render postcard from current snapshot in selected format
-  const renderPostcardFromSnapshot = (format: 'story' | 'landscape') => {
-    const sourceCanvas = lastSnapshotCanvasRef.current || canvasRef.current;
-    if (!sourceCanvas) return;
-
-    setPostcardFormat(format);
-
-    try {
-      const postCanvas = document.createElement('canvas');
-      const pctx = postCanvas.getContext('2d');
-      if (!pctx) return;
-
-      if (format === 'story') {
-        drawStoryPostcard(postCanvas, pctx, sourceCanvas);
-      } else {
-        drawLandscapePostcard(postCanvas, pctx, sourceCanvas);
-      }
-
-      const dataUrl = postCanvas.toDataURL('image/png');
-      const now = new Date();
-      const pad = (n: number) => n.toString().padStart(2, '0');
-      const fileDate = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
-      const prefix = format === 'story' ? 'ig-story-running' : 'scenic-postcard';
-      const fileName = `${prefix}-${fileDate}.png`;
-
-      setPostcardPreviewUrl(dataUrl);
-      setPostcardFileName(fileName);
-
-      postCanvas.toBlob((blob) => {
-        if (!blob) return;
-        setPostcardBlob(blob);
-      }, 'image/png');
-    } catch (err) {
-      console.error('Failed to render postcard:', err);
-    }
-  };
-
-  const handleCapturePostcard = (targetFormat?: 'story' | 'landscape') => {
-    const canvas = canvasRef.current;
-    if (!canvas || isCapturingPostcard) return;
-
-    const format = targetFormat || postcardFormat;
+  const handleCapturePostcard = () => {
+    if (isCapturingPostcard) return;
 
     setIsCapturingPostcard(true);
     hasCapturedPostcardRef.current = true;
     setShowShutterFlash(true);
     setTimeout(() => setShowShutterFlash(false), 320);
 
-    // Save snapshot of current running canvas so user can toggle formats seamlessly
-    try {
-      const snap = document.createElement('canvas');
-      snap.width = canvas.width;
-      snap.height = canvas.height;
-      const snapCtx = snap.getContext('2d');
-      if (snapCtx) snapCtx.drawImage(canvas, 0, 0);
-      lastSnapshotCanvasRef.current = snap;
-    } catch {}
+    const isDemoPreview = simulatedSpeed > 0 || previewStageId !== null;
+    const distanceMeters =
+      metrics.distanceMeters <= 0 && isDemoPreview && demoDistanceMeters !== null
+        ? demoDistanceMeters
+        : metrics.distanceMeters;
+    const avgSpeedKmh =
+      metrics.elapsedSeconds > 0 && metrics.distanceMeters > 0
+        ? (metrics.distanceMeters / 1000) / (metrics.elapsedSeconds / 3600)
+        : metrics.speedKmh > 0.1
+          ? metrics.speedKmh
+          : simulatedSpeed > 0.1
+            ? simulatedSpeed
+            : targetSpeed;
 
-    renderPostcardFromSnapshot(format);
+    setLivePostcardRecord({
+      id: String(Date.now()),
+      user_id: activeProfile.id,
+      user_name: activeProfile.name,
+      user_avatar: activeProfile.avatar,
+      user_gender: activeProfile.gender || 'female',
+      user_weight_kg: activeProfile.weightKg,
+      user_height_cm: activeProfile.heightCm,
+      duration_seconds: metrics.elapsedSeconds,
+      distance_meters: distanceMeters,
+      calories_burned: metrics.caloriesBurned,
+      fat_grams_burned: metrics.fatGramsBurned,
+      estimated_steps: metrics.estimatedSteps > 0
+        ? Math.round(metrics.estimatedSteps)
+        : Math.round(calculateStepsForDistance(distanceMeters, avgSpeedKmh, metrics.inclineLevel, activeProfile.heightCm, activeProfile.gender)),
+      avg_speed_kmh: avgSpeedKmh,
+      max_speed_kmh: Math.max(maxSpeedReachedRef.current, avgSpeedKmh),
+      avg_incline: metrics.inclineLevel,
+      max_incline: metrics.inclineLevel,
+      elevation_gain_meters: metrics.elevationGainMeters,
+      program_name: 'วิ่งชมวิวญี่ปุ่น (Scenic Journey)',
+      created_at: new Date().toISOString(),
+    });
     setIsCapturingPostcard(false);
   };
 
@@ -1153,18 +1418,30 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
     companionPhase: number;
     windTime: number;
     smoothDistance: number;
+    smoothSpeed: number;
+    smoothIncline: number;
+    lastBreathTime: number;
     lastTime: number;
     celebrationTimer: number;
     lastWeather: ScenicWeather;
+    activeStageId: StageId;
+    prevStageId: StageId;
+    stageBlend: number;
     pacerDistance: number;
     pacerCadencePhase: number;
     trainX: number;
     trainActive: boolean;
     trainCooldown: number;
     trainWhistlePlayed: boolean;
+    petOffsetX: number;
+    petBubbleText: string | null;
+    petBubbleTimer: number;
+    lastGreetedEncounterKey: string | null;
+    lastCompanion: CompanionType;
     lastRenderTime: number;
     particles: Particle[];
     ripples: RainRipple[];
+    microFx: MicroFxParticle[];
   }>({
     groundScroll: 0,
     midScroll: 0,
@@ -1174,16 +1451,27 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
     companionPhase: 0,
     windTime: 0,
     smoothDistance: metrics.distanceMeters || 0,
+    smoothSpeed: metrics.speedKmh || 0,
+    smoothIncline: metrics.inclineLevel || 0,
+    lastBreathTime: 0,
     lastTime: 0,
     lastRenderTime: 0,
     celebrationTimer: 0,
     lastWeather: 'clear',
+    activeStageId: getStageForDistance(metrics.distanceMeters || 0),
+    prevStageId: getStageForDistance(metrics.distanceMeters || 0),
+    stageBlend: 1,
     pacerDistance: 0,
     pacerCadencePhase: 0,
     trainX: -500,
     trainActive: false,
     trainCooldown: 12,
     trainWhistlePlayed: false,
+    petOffsetX: -44,
+    petBubbleText: null,
+    petBubbleTimer: 0,
+    lastGreetedEncounterKey: null,
+    lastCompanion: companion,
     particles: [],
     ripples: Array.from({ length: 24 }, () => ({
       x: 0,
@@ -1191,6 +1479,17 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       r: 0,
       maxR: 0,
       alpha: 0,
+      active: false,
+    })),
+    microFx: Array.from({ length: 30 }, () => ({
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      size: 0,
+      life: 0,
+      maxLife: 0.4,
+      kind: 'dust' as const,
       active: false,
     })),
   });
@@ -1214,9 +1513,7 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
 
   // Pixel Art Image Assets Preloader
   const [, setAssetsLoaded] = useState(false);
-  const assetsRef = useRef<{
-    runnerRun: HTMLImageElement | null;
-    runnerIdle: HTMLImageElement | null;
+  const assetsRef = useRef<RunnerSpriteSet & {
     bgCloud: HTMLImageElement | null;
     bgFuji: HTMLImageElement | null;
     bgMountains: HTMLImageElement | null;
@@ -1240,22 +1537,24 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
     bgKyotoPagoda: HTMLImageElement | null;
     landmarkKyotoGate: HTMLImageElement | null;
     encounterTanuki: HTMLImageElement | null;
-    stampKyoto: HTMLImageElement | null;
     // Stage 3: Hokkaido Biei
     bgHokkaidoSnow: HTMLImageElement | null;
     bgHokkaidoLavender: HTMLImageElement | null;
+    bgHokkaidoYotei: HTMLImageElement | null;
     landmarkHokkaidoBarn: HTMLImageElement | null;
     encounterHokkaidoCow: HTMLImageElement | null;
-    stampHokkaido: HTMLImageElement | null;
     // Stage 4: Neo-Tokyo Twilight
     bgTokyoTower: HTMLImageElement | null;
     bgTokyoSkyline: HTMLImageElement | null;
     landmarkTokyoYatai: HTMLImageElement | null;
     encounterTokyoCat: HTMLImageElement | null;
-    stampTokyo: HTMLImageElement | null;
   }>({
-    runnerRun: null,
-    runnerIdle: null,
+    runnerFemaleIdle: null,
+    runnerFemaleWalk: null,
+    runnerFemaleRun: null,
+    runnerMaleIdle: null,
+    runnerMaleWalk: null,
+    runnerMaleRun: null,
     bgCloud: null,
     bgFuji: null,
     bgMountains: null,
@@ -1278,17 +1577,15 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
     bgKyotoPagoda: null,
     landmarkKyotoGate: null,
     encounterTanuki: null,
-    stampKyoto: null,
     bgHokkaidoSnow: null,
     bgHokkaidoLavender: null,
+    bgHokkaidoYotei: null,
     landmarkHokkaidoBarn: null,
     encounterHokkaidoCow: null,
-    stampHokkaido: null,
     bgTokyoTower: null,
     bgTokyoSkyline: null,
     landmarkTokyoYatai: null,
     encounterTokyoCat: null,
-    stampTokyo: null,
   });
 
   useEffect(() => {
@@ -1304,8 +1601,12 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
     const loadAllAssets = async () => {
       try {
         const [
-          runnerRun,
-          runnerIdle,
+          runnerFemaleIdle,
+          runnerFemaleWalk,
+          runnerFemaleRun,
+          runnerMaleIdle,
+          runnerMaleWalk,
+          runnerMaleRun,
           bgCloud,
           bgFuji,
           bgMountains,
@@ -1328,21 +1629,23 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
           bgKyotoPagoda,
           landmarkKyotoGate,
           encounterTanuki,
-          stampKyoto,
           bgHokkaidoSnow,
           bgHokkaidoLavender,
+          bgHokkaidoYotei,
           landmarkHokkaidoBarn,
           encounterHokkaidoCow,
-          stampHokkaido,
           bgTokyoTower,
           bgTokyoSkyline,
           landmarkTokyoYatai,
           encounterTokyoCat,
-          stampTokyo,
         ] = await Promise.all([
-          loadImg('/assets/scenic/runner-female-run.png'),
-          loadImg('/assets/scenic/runner-female-idle.png'),
-          loadImg('/assets/scenic/bg-cloud.png'),
+          loadImg('/assets/scenic/runner-female-idle.png?v=20261115g'),
+          loadImg('/assets/scenic/runner-female-walk.png?v=20261115b'),
+          loadImg('/assets/scenic/runner-female-run.png?v=20261115b'),
+          loadImg('/assets/scenic/runner-male-idle.png?v=20261115g'),
+          loadImg('/assets/scenic/runner-male-walk.png?v=20261115b'),
+          loadImg('/assets/scenic/runner-male-run.png?v=20261115g'),
+          loadImg('/assets/scenic/bg-cloud.png?v=20261115i'),
           loadImg('/assets/scenic/bg-mountain-fuji.png'),
           loadImg('/assets/scenic/bg-mountains-distant.png'),
           loadImg('/assets/scenic/bg-hills-green.png'),
@@ -1353,33 +1656,35 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
           loadImg('/assets/scenic/landmark-torii-gate.png'),
           loadImg('/assets/scenic/landmark-windmill.png'),
           loadImg('/assets/scenic/prop-milestone-post.png'),
-          loadImg('/assets/scenic/pet-shiba-run.png'),
-          loadImg('/assets/scenic/pet-cat-run.png'),
-          loadImg('/assets/scenic/pet-bunny-hop.png'),
-          loadImg('/assets/scenic/encounter-deer.png'),
-          loadImg('/assets/scenic/encounter-lantern.png'),
-          loadImg('/assets/scenic/encounter-train.png'),
-          loadImg('/assets/scenic/encounter-umbrella.png'),
-          loadImg('/assets/scenic/bg-hills-kyoto-bamboo.png'),
-          loadImg('/assets/scenic/bg-landmark-kyoto-pagoda.png'),
-          loadImg('/assets/scenic/landmark-kyoto-shrine-gate.png'),
-          loadImg('/assets/scenic/encounter-tanuki-spirit.png'),
-          loadImg('/assets/scenic/stamp-kyoto-arashiyama.png'),
-          loadImg('/assets/scenic/bg-mountains-hokkaido-snow.png?v=20261102c'),
-          loadImg('/assets/scenic/bg-hills-hokkaido-lavender.png?v=20261102c'),
-          loadImg('/assets/scenic/landmark-hokkaido-barn-windmill.png'),
-          loadImg('/assets/scenic/encounter-hokkaido-cow.png'),
-          loadImg('/assets/scenic/stamp-hokkaido-biei.png'),
-          loadImg('/assets/scenic/bg-landmark-tokyo-tower.png'),
-          loadImg('/assets/scenic/bg-skyline-tokyo-retro.png'),
-          loadImg('/assets/scenic/landmark-tokyo-yatai-ramen.png'),
-          loadImg('/assets/scenic/encounter-tokyo-mailbox-cat.png'),
-          loadImg('/assets/scenic/stamp-tokyo-shinjuku.png'),
+          loadImg('/assets/scenic/pet-shiba-run.png?v=20261115g'),
+          loadImg('/assets/scenic/pet-cat-run.png?v=20261115g'),
+          loadImg('/assets/scenic/pet-bunny-hop.png?v=20261115g'),
+          loadImg('/assets/scenic/encounter-deer.png?v=20261115f'),
+          loadImg('/assets/scenic/encounter-lantern.png?v=20261115h'),
+          loadImg('/assets/scenic/encounter-train.png?v=20261115h'),
+          loadImg('/assets/scenic/encounter-umbrella.png?v=20261115i'),
+          loadImg('/assets/scenic/bg-hills-kyoto-bamboo.png?v=20261115a'),
+          loadImg('/assets/scenic/bg-landmark-kyoto-pagoda.png?v=20261115a'),
+          loadImg('/assets/scenic/landmark-kyoto-shrine-gate.png?v=20261115a'),
+          loadImg('/assets/scenic/encounter-tanuki-spirit.png?v=20261115f'),
+          loadImg('/assets/scenic/bg-mountains-hokkaido-snow.png?v=20261115a'),
+          loadImg('/assets/scenic/bg-hills-hokkaido-lavender.png?v=20261115a'),
+          loadImg('/assets/scenic/bg-landmark-hokkaido-yotei.png?v=20261115e'),
+          loadImg('/assets/scenic/landmark-hokkaido-barn-windmill.png?v=20261115h'),
+          loadImg('/assets/scenic/encounter-hokkaido-cow.png?v=20261115f'),
+          loadImg('/assets/scenic/bg-landmark-tokyo-tower.png?v=20261115a'),
+          loadImg('/assets/scenic/bg-skyline-tokyo-retro.png?v=20261115a'),
+          loadImg('/assets/scenic/landmark-tokyo-yatai-ramen.png?v=20261115a'),
+          loadImg('/assets/scenic/encounter-tokyo-mailbox-cat.png?v=20261115f'),
         ]);
 
         assetsRef.current = {
-          runnerRun,
-          runnerIdle,
+          runnerFemaleIdle,
+          runnerFemaleWalk,
+          runnerFemaleRun,
+          runnerMaleIdle,
+          runnerMaleWalk,
+          runnerMaleRun,
           bgCloud,
           bgFuji,
           bgMountains,
@@ -1402,17 +1707,15 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
           bgKyotoPagoda,
           landmarkKyotoGate,
           encounterTanuki,
-          stampKyoto,
           bgHokkaidoSnow,
           bgHokkaidoLavender,
+          bgHokkaidoYotei,
           landmarkHokkaidoBarn,
           encounterHokkaidoCow,
-          stampHokkaido,
           bgTokyoTower,
           bgTokyoSkyline,
           landmarkTokyoYatai,
           encounterTokyoCat,
-          stampTokyo,
         };
         setAssetsLoaded(true);
       } catch (err) {
@@ -1429,12 +1732,134 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
   const [targetIncline, setTargetIncline] = useState<number>(metrics.inclineLevel);
   const lastActionTimeRef = useRef<number>(0);
 
-  // Milestone toast notifications
-  const [milestoneToast, setMilestoneToast] = useState<string | null>(null);
+  // Milestone tracking ref
   const lastMilestoneKmRef = useRef<number>(0);
 
   // Ambient Web Audio synth generator for calming footsteps/breeze
   const ambientAudioCtxRef = useRef<AudioContext | null>(null);
+
+  const resetScenicSession = () => {
+    const state = animStateRef.current;
+    state.smoothDistance = 0;
+    state.smoothSpeed = 0;
+    state.smoothIncline = 0;
+    state.cadencePhase = 0;
+    state.companionPhase = 0;
+    state.lastFootstepPhase = 0;
+    state.lastBreathTime = 0;
+    state.pacerDistance = 0;
+    state.pacerCadencePhase = 0;
+    state.celebrationTimer = 0;
+    state.activeStageId = 'kamakura';
+    state.prevStageId = 'kamakura';
+    state.stageBlend = 1;
+    state.petOffsetX = -44;
+    state.petBubbleText = null;
+    state.petBubbleTimer = 0;
+    state.lastGreetedEncounterKey = null;
+    state.microFx.forEach((p) => {
+      p.active = false;
+    });
+    lastMilestoneKmRef.current = 0;
+    lastAcknowledgedStageRef.current = 'kamakura';
+    warnedSegmentDistRef.current = -1;
+    cancelledSegmentDistRef.current = -1;
+    maxSpeedReachedRef.current = 0;
+    hasCapturedPostcardRef.current = false;
+    encounteredDeerRef.current = false;
+    encounteredLanternRef.current = false;
+    encounteredTrainRef.current = false;
+    encounteredTanukiRef.current = false;
+    encounteredCowRef.current = false;
+    encounteredMailboxCatRef.current = false;
+    droppedOmiyageEncountersRef.current.clear();
+    unlockedInSessionRef.current.clear();
+    setPacerDeltaDisplay(0);
+    setInclineWarning(null);
+    setBannerQueue([]);
+  };
+
+  const prevIsOpenRef = useRef<boolean>(isOpen);
+  const prevMetricsSnapshotRef = useRef<{ distance: number; elapsed: number }>({
+    distance: metrics.distanceMeters,
+    elapsed: metrics.elapsedSeconds,
+  });
+
+  // Reset demo/preview state on close and sync session progress on open
+  useEffect(() => {
+    const wasOpen = prevIsOpenRef.current;
+    prevIsOpenRef.current = isOpen;
+
+    if (!isOpen) {
+      if (wasOpen) {
+        setSimulatedSpeed(0);
+        setPreviewStageId(null);
+        setPreviewDistance(null);
+        setDemoDistanceMeters(null);
+        setActiveTopMenu(null);
+        setZenMode(false);
+        setBannerQueue([]);
+      }
+      return;
+    }
+
+    if (!wasOpen) {
+      if (metrics.distanceMeters < 5 && metrics.elapsedSeconds <= 1) {
+        resetScenicSession();
+      } else {
+        const syncedStageId = getStageForDistance(metrics.distanceMeters);
+        animStateRef.current.activeStageId = syncedStageId;
+        animStateRef.current.prevStageId = syncedStageId;
+        animStateRef.current.stageBlend = 1;
+        animStateRef.current.smoothSpeed = metricsRef.current.speedKmh || 0;
+        animStateRef.current.smoothIncline = metricsRef.current.inclineLevel || 0;
+        animStateRef.current.lastBreathTime = 0;
+        animStateRef.current.petOffsetX = -44;
+        animStateRef.current.petBubbleText = null;
+        animStateRef.current.petBubbleTimer = 0;
+        animStateRef.current.lastGreetedEncounterKey = null;
+        previewDistanceRef.current = metrics.distanceMeters;
+        if (pacerEnabled && animStateRef.current.pacerDistance === 0) {
+          animStateRef.current.pacerDistance = metrics.distanceMeters;
+          setPacerDeltaDisplay(0);
+        }
+        lastAcknowledgedStageRef.current = getStageForDistance(metrics.distanceMeters);
+        lastMilestoneKmRef.current = Math.floor((metrics.distanceMeters / 1000) * 2) / 2;
+      }
+    }
+  }, [isOpen, metrics.distanceMeters, metrics.elapsedSeconds, pacerEnabled]);
+
+  // Reset Ghost Pacer, milestones, and encounters when a new treadmill session starts from zero
+  useEffect(() => {
+    const prev = prevMetricsSnapshotRef.current;
+    const isResetToZero = metrics.distanceMeters < 5 && metrics.elapsedSeconds <= 1;
+    const hadPreviousProgress =
+      prev.distance >= 10 ||
+      prev.elapsed >= 5 ||
+      lastMilestoneKmRef.current > 0 ||
+      (simulatedSpeed === 0 && previewStageId === null && animStateRef.current.pacerDistance > 5);
+
+    if (isResetToZero && hadPreviousProgress) {
+      resetScenicSession();
+    }
+
+    prevMetricsSnapshotRef.current = {
+      distance: metrics.distanceMeters,
+      elapsed: metrics.elapsedSeconds,
+    };
+  }, [metrics.distanceMeters, metrics.elapsedSeconds, simulatedSpeed, previewStageId]);
+
+  const isBeltStoppedRef = useRef<boolean>(metrics.speedKmh <= 0.1);
+  useEffect(() => {
+    isBeltStoppedRef.current = metrics.speedKmh <= 0.1;
+  }, [metrics.speedKmh]);
+
+  // When active profile changes and treadmill is stopped, sync target speed to their personal default
+  useEffect(() => {
+    if (isBeltStoppedRef.current) {
+      setTargetSpeed(activeProfile?.defaultStartSpeed ?? 3.0);
+    }
+  }, [activeProfile.id, activeProfile?.defaultStartSpeed]);
 
   // Sync targetSpeed and targetIncline when treadmill metrics update
   useEffect(() => {
@@ -1481,12 +1906,16 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
     }
   };
 
-  // Milestone banner check (every 500m / 0.5km)
+  // Milestone banner check (every 500m / 0.5km — skip exact checkpoint & stage distances to avoid double popups)
   useEffect(() => {
     const currentKm = metrics.distanceMeters / 1000;
     const reachedHalfKm = Math.floor(currentKm * 2) / 2;
     if (reachedHalfKm > 0 && reachedHalfKm > lastMilestoneKmRef.current) {
       lastMilestoneKmRef.current = reachedHalfKm;
+      const skipAtExactCheckpointOrStage = new Set([2, 2.5, 4, 5, 6.5, 7.5, 9]);
+      if (skipAtExactCheckpointOrStage.has(reachedHalfKm)) {
+        return;
+      }
       
       const landmarks: Record<string, string> = {
         '0.5': '☕ ผ่านซุ้มชากาแฟอุ่นริมทาง (0.5 km)',
@@ -1512,18 +1941,23 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       };
 
       const landmarkMsg = landmarks[String(reachedHalfKm)] || `🚩 ถึงหลักกิโลเมตรที่ ${reachedHalfKm.toFixed(1)} km!`;
-      setMilestoneToast(landmarkMsg);
+      enqueueBanner({
+        id: `milestone_${reachedHalfKm}`,
+        kind: 'milestone',
+        priority: 3,
+        emoji: '🎉',
+        kicker: `พิชิตหลักกิโลเมตร ${reachedHalfKm.toFixed(1)} km`,
+        title: landmarkMsg,
+        durationMs: 4800,
+      });
 
       // Trigger Joyful Pet Hop and floating celebration hearts in canvas
       animStateRef.current.celebrationTimer = 4.0;
       if (soundEnabled) {
         playCelebrationFanfare();
       }
-
-      const timer = setTimeout(() => setMilestoneToast(null), 5000);
-      return () => clearTimeout(timer);
     }
-  }, [metrics.distanceMeters, soundEnabled]);
+  }, [metrics.distanceMeters, soundEnabled, enqueueBanner]);
 
   // Phase 1: Real-time Steam-Style Achievement Unlock Engine
   useEffect(() => {
@@ -1553,9 +1987,16 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
     if (currentStageId !== lastAcknowledgedStageRef.current) {
       lastAcknowledgedStageRef.current = currentStageId;
       const stageCfg = SCENIC_STAGES[currentStageId];
-      setActiveStageTransition({
-        stage: stageCfg,
-        timestamp: Date.now(),
+      enqueueBanner({
+        id: `stage_${stageCfg.id}_${Math.round(metrics.distanceMeters)}`,
+        kind: 'stage',
+        priority: 1,
+        kicker: `🎉 ข้ามเขตสู่เมืองใหม่ • ${stageCfg.rangeKm}`,
+        title: stageCfg.name,
+        subtitle: stageCfg.description,
+        accent: stageCfg.accent,
+        stampSrc: stageCfg.stampSrc,
+        durationMs: 6000,
       });
       if (soundEnabled) {
         playSteamAchievementChime(ambientAudioCtxRef.current);
@@ -1563,11 +2004,6 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       try {
         audioCoach.speak(`เข้าสู่เส้นทาง ${stageCfg.name}`);
       } catch {}
-
-      // Auto dismiss after 6.5 seconds
-      setTimeout(() => {
-        setActiveStageTransition((prev) => (prev?.stage.id === stageCfg.id ? null : prev));
-      }, 6500);
     }
 
     const newlyUnlocked: AchievementItem[] = [];
@@ -1604,7 +2040,129 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
     zenMode,
     isOpen,
     soundEnabled,
-    activeProfile.id
+    activeProfile.id,
+    enqueueBanner
+  ]);
+
+  // Phase 13: Automatic Checkpoint Pass Detection, Split Timing & Polaroid Celebration Banner
+  useEffect(() => {
+    if (!isOpen) return;
+
+    const isDemoOrPreviewActive = simulatedSpeed > 0 || previewStageId !== null;
+    const currentDistM =
+      metrics.distanceMeters <= 0 && isDemoOrPreviewActive && demoDistanceMeters !== null
+        ? demoDistanceMeters
+        : metrics.distanceMeters;
+    const effectiveSpeed = metrics.speedKmh > 0.1 ? metrics.speedKmh : simulatedSpeed;
+
+    // Reset session split records cleanly when a brand-new run starts from 0m
+    if (
+      metrics.distanceMeters < 10 &&
+      metrics.elapsedSeconds <= 2 &&
+      simulatedSpeed === 0 &&
+      demoDistanceMeters === null
+    ) {
+      if (passedCheckpointsSessionRef.current.size > 0 || prevCheckpointTrackRef.current.distM > 150) {
+        passedCheckpointsSessionRef.current.clear();
+        setSessionCheckpointSplits({});
+        prevCheckpointTrackRef.current = {
+          distM: 0,
+          splitAnchorDistM: 0,
+          splitAnchorSec: 0,
+        };
+      }
+      return;
+    }
+
+    const tracker = prevCheckpointTrackRef.current;
+    const prevDistM = tracker.distM;
+
+    if (currentDistM > prevDistM && currentDistM - prevDistM < 250) {
+      const newlyPassedSplits: Record<string, CheckpointSplitRecord> = {};
+      const nowIso = new Date().toISOString();
+
+      for (const cp of SCENIC_CHECKPOINTS) {
+        if (
+          prevDistM < cp.distanceMeters &&
+          currentDistM >= cp.distanceMeters &&
+          !passedCheckpointsSessionRef.current.has(cp.id)
+        ) {
+          passedCheckpointsSessionRef.current.add(cp.id);
+
+          const reachedSec =
+            metrics.elapsedSeconds > 0
+              ? metrics.elapsedSeconds
+              : tracker.splitAnchorSec +
+                Math.round(
+                  ((cp.distanceMeters - tracker.splitAnchorDistM) /
+                    1000 /
+                    Math.max(3.0, effectiveSpeed)) *
+                    3600
+                );
+          const splitDistM = Math.max(50, cp.distanceMeters - tracker.splitAnchorDistM);
+          const splitDurationSec = Math.max(1, reachedSec - tracker.splitAnchorSec);
+          const splitPaceSecPerKm = Math.round(splitDurationSec / (splitDistM / 1000));
+
+          tracker.splitAnchorDistM = cp.distanceMeters;
+          tracker.splitAnchorSec = reachedSec;
+
+          newlyPassedSplits[cp.id] = {
+            checkpointId: cp.id,
+            reachedAtSeconds: reachedSec,
+            splitDurationSeconds: splitDurationSec,
+            splitPaceSecondsPerKm: splitPaceSecPerKm,
+            speedAtPassKmh: effectiveSpeed,
+            unlockedAtIso: nowIso,
+          };
+
+          // Persist to profile history when actual treadmill run reaches checkpoint
+          if (metrics.distanceMeters >= cp.distanceMeters) {
+            const updatedHistory = recordCheckpointUnlock(
+              activeProfile.id,
+              cp.id,
+              splitPaceSecPerKm
+            );
+            setUnlockedCheckpointsHistory(updatedHistory);
+          }
+
+          enqueueBanner({
+            id: `checkpoint_${cp.id}_${Math.round(cp.distanceMeters)}`,
+            kind: 'checkpoint',
+            priority: 2,
+            checkpointId: cp.id,
+            imageSrc: cp.imageSrc,
+            emoji: cp.icon,
+            kicker: `📍 เช็คพอยต์ ${cp.globalIndex}/12 • ${cp.km.toFixed(1)} km`,
+            title: cp.label,
+            subtitle: `⚡ เพซช่วงนี้ ${formatSplitPace(splitPaceSecPerKm)}/km • ${cp.aidStationTreat.emoji} ได้รับ ${cp.aidStationTreat.name}`,
+            accent: cp.stageAccent,
+            durationMs: 5600,
+          });
+
+          animStateRef.current.celebrationTimer = 3.2;
+          if (soundEnabled) {
+            playSteamAchievementChime(ambientAudioCtxRef.current);
+          }
+        }
+      }
+
+      if (Object.keys(newlyPassedSplits).length > 0) {
+        setSessionCheckpointSplits((prev) => ({ ...prev, ...newlyPassedSplits }));
+      }
+    }
+
+    tracker.distM = currentDistM;
+  }, [
+    isOpen,
+    metrics.distanceMeters,
+    metrics.elapsedSeconds,
+    metrics.speedKmh,
+    simulatedSpeed,
+    previewStageId,
+    demoDistanceMeters,
+    activeProfile.id,
+    soundEnabled,
+    enqueueBanner,
   ]);
 
   // Soft footstep sound synthesis synchronized with runner cadence
@@ -1649,24 +2207,46 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
     let animationFrameId: number;
     animStateRef.current.lastTime = performance.now();
 
-    const getParticleColor = (curTheme: string, curWeather: ScenicWeather) => {
+    const getParticleColor = (curTheme: string, curWeather: ScenicWeather, stageId: StageId = 'kamakura') => {
       if (curWeather === 'autumn') {
         const autumnColors = ['#D32F2F', '#E64A19', '#F57C00', '#FFA000', '#C2185B', '#8D6E63'];
         return autumnColors[Math.floor(Math.random() * autumnColors.length)];
       }
       if (curWeather === 'rain') {
+        if (stageId === 'tokyo' && Math.random() < 0.35) {
+          return Math.random() > 0.5 ? 'rgba(56, 189, 248, 0.72)' : 'rgba(244, 114, 182, 0.68)';
+        }
         return curTheme === 'night' ? 'rgba(165, 205, 240, 0.65)' : 'rgba(140, 195, 235, 0.7)';
       }
       if (curWeather === 'mist') {
         return 'rgba(255, 255, 255, 0.25)';
       }
+      if (curTheme === 'night') {
+        if (stageId === 'tokyo') {
+          return Math.random() > 0.5 ? 'rgba(253, 224, 71, 0.8)' : 'rgba(103, 232, 249, 0.75)';
+        }
+        return 'rgba(255, 245, 157, 0.85)'; // Firefly glow
+      }
+      if (stageId === 'kyoto' && (curTheme !== 'sakura' || Math.random() < 0.55)) {
+        const bambooGreens = ['rgba(101, 163, 13, 0.72)', 'rgba(132, 204, 22, 0.68)', 'rgba(77, 124, 15, 0.72)'];
+        return bambooGreens[Math.floor(Math.random() * bambooGreens.length)];
+      }
+      if (stageId === 'hokkaido') {
+        const lavenderTones = ['rgba(167, 139, 250, 0.75)', 'rgba(196, 181, 253, 0.78)', 'rgba(167, 243, 208, 0.65)'];
+        return lavenderTones[Math.floor(Math.random() * lavenderTones.length)];
+      }
       if (curTheme === 'countryside') return Math.random() > 0.5 ? 'rgba(235, 179, 90, 0.7)' : 'rgba(168, 204, 168, 0.7)';
       if (curTheme === 'sunset') return 'rgba(255, 214, 165, 0.75)';
-      if (curTheme === 'night') return 'rgba(255, 245, 157, 0.85)'; // Firefly glow
       return 'rgba(255, 183, 197, 0.7)'; // Sakura pink
     };
 
-    const createParticle = (width: number, height: number, curTheme: string, curWeather: ScenicWeather): Particle => {
+    const createParticle = (
+      width: number,
+      height: number,
+      curTheme: string,
+      curWeather: ScenicWeather,
+      stageId: StageId = 'kamakura'
+    ): Particle => {
       if (curWeather === 'rain') {
         return {
           x: Math.random() * (width + 150),
@@ -1677,7 +2257,7 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
           rotation: 0,
           rotSpeed: 0,
           alpha: 0.35 + Math.random() * 0.45,
-          color: getParticleColor(curTheme, curWeather),
+          color: getParticleColor(curTheme, curWeather, stageId),
           type: 'rain',
         };
       }
@@ -1691,7 +2271,7 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
           rotation: Math.random() * Math.PI * 2,
           rotSpeed: (Math.random() - 0.5) * 0.08,
           alpha: 0.6 + Math.random() * 0.4,
-          color: getParticleColor(curTheme, curWeather),
+          color: getParticleColor(curTheme, curWeather, stageId),
           type: 'autumn',
         };
       }
@@ -1704,7 +2284,7 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
         rotation: Math.random() * Math.PI * 2,
         rotSpeed: (Math.random() - 0.5) * 0.06,
         alpha: 0.3 + Math.random() * 0.7,
-        color: getParticleColor(curTheme, curWeather),
+        color: getParticleColor(curTheme, curWeather, stageId),
         type: 'default',
       };
     };
@@ -1725,10 +2305,11 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       const state = animStateRef.current;
       const curTheme = themeRef.current;
       const curWeather = weatherRef.current;
+      const seedStage = getStageForDistance(previewDistanceRef.current ?? state.smoothDistance);
       const maxParticles = curWeather === 'rain' ? 85 : curWeather === 'autumn' ? 55 : (curTheme === 'night' ? 70 : 45);
       if (state.particles.length === 0) {
         for (let i = 0; i < maxParticles; i++) {
-          state.particles.push(createParticle(width, height, curTheme, curWeather));
+          state.particles.push(createParticle(width, height, curTheme, curWeather, seedStage));
         }
       }
     };
@@ -1752,7 +2333,7 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
      * If the user later uploads a true single-sprite image, draws whole image.
      */
     const drawSprite = (
-      image: HTMLImageElement,
+      image: HTMLImageElement | HTMLCanvasElement,
       defaultCols: number,
       defaultRows: number,
       cellCol: number,
@@ -1762,15 +2343,464 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       dw: number,
       dh: number
     ) => {
-      const isSheet = image.naturalWidth >= 200;
+      const iw = 'naturalWidth' in image ? image.naturalWidth : image.width;
+      const ih = 'naturalHeight' in image ? image.naturalHeight : image.height;
+      const isSheet = iw >= 200;
       const cols = isSheet ? defaultCols : 1;
       const rows = isSheet ? defaultRows : 1;
-      const sw = image.naturalWidth / cols;
-      const sh = image.naturalHeight / rows;
+      const sw = iw / cols;
+      const sh = ih / rows;
       const sx = (cellCol % cols) * sw;
       const sy = (cellRow % rows) * sh;
       ctx.drawImage(image, sx, sy, sw, sh, dx, dy, dw, dh);
     };
+
+    const IDLE_ENCOUNTER_CYCLE = [0, 0, 1, 0, 2, 0, 3, 1] as const;
+
+    interface AnimalEncounterConfig {
+      stageId: StageId;
+      image: HTMLImageElement | null;
+      distOffset: number;
+      boundsMargin: number;
+      petPrefix: string;
+      petKind: ScenicEncounterKind;
+      encounterRef: { current: boolean };
+      w: number;
+      h: number;
+      yOffset: number;
+      shadowRx: number;
+      shadowRy: number;
+      shadowColor: string;
+      bubbleW: number;
+      bubbleBorder: string;
+      bubbleTextColor: string;
+      bubbleText: string;
+    }
+
+    /**
+     * Render a 4x2 animated roadside animal encounter (Row 0 = Idle, Row 1 = Greeting)
+     * with anchored shadows and proximity speech bubble.
+     */
+    const renderAnimalEncounter = (
+      cfg: AnimalEncounterConfig,
+      stageId: StageId,
+      distanceMeters: number,
+      canvasWidth: number,
+      roadLeftY: number,
+      roadRightY: number,
+      inclineAngle: number,
+      windTime: number,
+      runnerX: number,
+      currentTarget: NearbyPetEncounter | null
+    ): NearbyPetEncounter | null => {
+      if (!cfg.image || stageId !== cfg.stageId) return currentTarget;
+      const encounterDist = Math.floor(distanceMeters / 1000) * 1000 + cfg.distOffset;
+      const encounterRel = encounterDist - distanceMeters;
+      const ex = canvasWidth * 0.45 + encounterRel * 1.5;
+      if (ex < -cfg.boundsMargin || ex > canvasWidth + cfg.boundsMargin) return currentTarget;
+
+      const updatedTarget = pickCloserPetEncounter(
+        currentTarget,
+        `${cfg.petPrefix}_${encounterDist}`,
+        cfg.petKind,
+        ex,
+        runnerX
+      );
+      const t = (ex - (-20)) / (canvasWidth + 40);
+      const roadY = roadLeftY + (roadRightY - roadLeftY) * t;
+      const baseY = roadY + cfg.yOffset;
+      const isNear = Math.abs(ex - runnerX) < 120;
+      if (isNear) {
+        cfg.encounterRef.current = true;
+        triggerOmiyageDrop(`${cfg.petPrefix}_${encounterDist}`, cfg.stageId);
+      }
+
+      const spriteRow = isNear ? 1 : 0;
+      const spriteCol = isNear
+        ? Math.floor(windTime * 5.2) % 4
+        : IDLE_ENCOUNTER_CYCLE[Math.floor(windTime * 2.6) % IDLE_ENCOUNTER_CYCLE.length];
+
+      ctx.save();
+      ctx.translate(ex, baseY);
+      ctx.rotate(-inclineAngle);
+
+      ctx.fillStyle = cfg.shadowColor;
+      ctx.beginPath();
+      ctx.ellipse(0, 2, cfg.shadowRx, cfg.shadowRy, 0, 0, Math.PI * 2);
+      ctx.fill();
+
+      drawSprite(cfg.image, 4, 2, spriteCol, spriteRow, -cfg.w / 2, -cfg.h, cfg.w, cfg.h);
+
+      if (isNear && ex > 60 && ex < canvasWidth - 60) {
+        ctx.save();
+        const bubbleY = -cfg.h - 24;
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
+        ctx.strokeStyle = cfg.bubbleBorder;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.roundRect(-cfg.bubbleW / 2, bubbleY, cfg.bubbleW, 22, 8);
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = cfg.bubbleTextColor;
+        ctx.font = 'bold 10px ui-sans-serif, system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(cfg.bubbleText, 0, bubbleY + 11);
+        ctx.restore();
+      }
+      ctx.restore();
+      return updatedTarget;
+    };
+
+    // Pre-baked offscreen textures & filter cache (avoids per-frame ctx.filter / gradient alloc)
+    const createGlowCanvas = (centerRgba: string, midRgba: string): HTMLCanvasElement => {
+      const c = document.createElement('canvas');
+      c.width = 64;
+      c.height = 64;
+      const gctx = c.getContext('2d');
+      if (gctx) {
+        const grad = gctx.createRadialGradient(32, 32, 2, 32, 32, 32);
+        grad.addColorStop(0, centerRgba);
+        grad.addColorStop(0.45, midRgba);
+        grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        gctx.fillStyle = grad;
+        gctx.fillRect(0, 0, 64, 64);
+      }
+      return c;
+    };
+
+    const warmGlowCanvas = createGlowCanvas('rgba(255, 224, 130, 0.9)', 'rgba(255, 175, 72, 0.36)');
+    const cyanGlowCanvas = createGlowCanvas('rgba(110, 232, 255, 0.85)', 'rgba(70, 195, 255, 0.28)');
+
+    const drawGlow = (
+      gx: number,
+      gy: number,
+      radius: number,
+      alpha: number,
+      texture: HTMLCanvasElement = warmGlowCanvas
+    ) => {
+      if (alpha <= 0.01) return;
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, alpha);
+      ctx.drawImage(texture, gx - radius, gy - radius, radius * 2, radius * 2);
+      ctx.restore();
+    };
+
+    /** Draw coastal Shonan seagulls gliding slowly across the Kamakura daytime/sunset sky. */
+    const drawCoastalSeagulls = (
+      canvasWidth: number,
+      canvasHeight: number,
+      windTime: number,
+      farScroll: number,
+      theme: ScenicTheme,
+      layerAlpha: number
+    ) => {
+      if (theme === 'night' || layerAlpha <= 0.01) return;
+      ctx.save();
+      ctx.globalAlpha = layerAlpha;
+      ctx.strokeStyle = theme === 'sunset' ? 'rgba(255, 228, 204, 0.85)' : 'rgba(255, 255, 255, 0.88)';
+      ctx.lineCap = 'round';
+      const gullSpan = canvasWidth + 240;
+      for (let i = 0; i < 4; i++) {
+        const speedMult = 16 + (i % 2) * 5;
+        const rawX = i * 260 + windTime * speedMult - farScroll * 0.28;
+        const gx = ((rawX % gullSpan) + gullSpan) % gullSpan - 120;
+        const gy = canvasHeight * (0.14 + (i % 3) * 0.055) + Math.sin(windTime * 1.1 + i * 2.1) * 6;
+        const wingSpan = 9 + (i % 2) * 3;
+        const flap = Math.sin(windTime * 4.4 + i * 1.6) * (3.6 + (i % 2));
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(gx - wingSpan, gy + flap);
+        ctx.quadraticCurveTo(gx - wingSpan * 0.45, gy - Math.abs(flap) * 0.65 - 2, gx, gy);
+        ctx.quadraticCurveTo(gx + wingSpan * 0.45, gy - Math.abs(flap) * 0.65 - 2, gx + wingSpan, gy + flap);
+        ctx.stroke();
+      }
+      ctx.restore();
+    };
+
+    /** Render stage-specific embankment, road surface texture, curb, and roadside trims. */
+    const drawStageRoadLayer = (
+      stageId: StageId,
+      layerAlpha: number,
+      canvasWidth: number,
+      canvasHeight: number,
+      roadLeftY: number,
+      roadRightY: number,
+      inclineAngle: number,
+      groundScroll: number,
+      windTime: number,
+      theme: ScenicTheme,
+      curWeather: ScenicWeather
+    ) => {
+      if (layerAlpha <= 0.01) return;
+      const toneKey = getRoadToneKey(theme);
+      const palette = STAGE_ROAD_PALETTES[stageId];
+      const roadSpan = canvasWidth + 40;
+      const roadSlopeDY = roadRightY - roadLeftY;
+      const roadYAt = (x: number) => roadLeftY + roadSlopeDY * ((x - (-20)) / roadSpan);
+      const slopeUnitY = Math.tan(inclineAngle);
+
+      ctx.save();
+      ctx.globalAlpha = layerAlpha;
+
+      // 1. Embankment & grass base
+      ctx.fillStyle = palette.embankment[toneKey];
+      ctx.beginPath();
+      ctx.moveTo(-20, roadLeftY - 6);
+      ctx.lineTo(canvasWidth + 20, roadRightY - 6);
+      ctx.lineTo(canvasWidth + 20, canvasHeight + 20);
+      ctx.lineTo(-20, canvasHeight + 20);
+      ctx.closePath();
+      ctx.fill();
+
+      // 2. Paved surface polygon (clipped for stage textures)
+      const traceRoadSurface = () => {
+        ctx.beginPath();
+        ctx.moveTo(-20, roadLeftY);
+        ctx.lineTo(canvasWidth + 20, roadRightY);
+        ctx.lineTo(canvasWidth + 20, roadRightY + 45);
+        ctx.lineTo(-20, roadLeftY + 45);
+        ctx.closePath();
+      };
+
+      ctx.fillStyle = palette.surface[toneKey];
+      traceRoadSurface();
+      ctx.fill();
+
+      // 3. Stage road textures (clipped cleanly inside road surface)
+      ctx.save();
+      traceRoadSurface();
+      ctx.clip();
+
+      if (stageId === 'kamakura') {
+        const step = 34;
+        const offset = groundScroll % step;
+        ctx.strokeStyle = theme === 'night' ? 'rgba(12, 20, 26, 0.34)' : 'rgba(115, 82, 54, 0.22)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        for (let x = -step - offset; x < canvasWidth + step; x += step) {
+          const yTop = roadYAt(x);
+          ctx.moveTo(x, yTop);
+          ctx.lineTo(x - 14, yTop + 45);
+        }
+        ctx.stroke();
+
+        // Subtle longitudinal coastal grain highlight
+        ctx.strokeStyle = theme === 'night' ? 'rgba(255, 255, 255, 0.05)' : 'rgba(255, 252, 245, 0.32)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(-20, roadLeftY + 14);
+        ctx.lineTo(canvasWidth + 20, roadRightY + 14);
+        ctx.moveTo(-20, roadLeftY + 31);
+        ctx.lineTo(canvasWidth + 20, roadRightY + 31);
+        ctx.stroke();
+      } else if (stageId === 'kyoto') {
+        const step = 62;
+        const offset = groundScroll % step;
+        ctx.strokeStyle = theme === 'night' ? 'rgba(12, 16, 14, 0.42)' : 'rgba(105, 96, 82, 0.26)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        // Middle stone seam
+        ctx.moveTo(-20, roadLeftY + 22);
+        ctx.lineTo(canvasWidth + 20, roadRightY + 22);
+        for (let idx = -1; idx < Math.ceil(canvasWidth / step) + 2; idx++) {
+          const x = idx * step - offset;
+          const yTop = roadYAt(x);
+          ctx.moveTo(x, yTop);
+          ctx.lineTo(x - 6, yTop + 22);
+          const xBot = x + step * 0.5;
+          const yMid = roadYAt(xBot) + 22;
+          ctx.moveTo(xBot, yMid);
+          ctx.lineTo(xBot - 6, yMid + 23);
+        }
+        ctx.stroke();
+
+        // Delicate moss flecks along top paver joints
+        ctx.fillStyle = theme === 'night' ? 'rgba(42, 74, 48, 0.35)' : 'rgba(78, 114, 68, 0.28)';
+        for (let idx = -1; idx < Math.ceil(canvasWidth / step) + 2; idx += 2) {
+          const mx = idx * step - offset + 4;
+          const my = roadYAt(mx) + 20;
+          ctx.fillRect(mx, my, 9, 3);
+        }
+      } else {
+        // Hokkaido & Tokyo: clean road lane dashes
+        ctx.strokeStyle = stageId === 'tokyo'
+          ? (theme === 'night' ? 'rgba(226, 232, 240, 0.55)' : 'rgba(248, 250, 252, 0.7)')
+          : (theme === 'night' ? 'rgba(255, 255, 255, 0.32)' : 'rgba(255, 250, 232, 0.68)');
+        ctx.lineWidth = 3.5;
+        ctx.setLineDash(stageId === 'hokkaido' ? [22, 22] : [20, 24]);
+        ctx.lineDashOffset = -groundScroll;
+        ctx.beginPath();
+        ctx.moveTo(-20, roadLeftY + 22);
+        ctx.lineTo(canvasWidth + 20, roadRightY + 22);
+        ctx.stroke();
+        ctx.setLineDash([]);
+
+        if (stageId === 'tokyo') {
+          // Shibuya / Shinjuku Pedestrian Zebra Crosswalks
+          const crossStep = 540;
+          const crossOff = groundScroll % crossStep;
+          ctx.fillStyle = theme === 'night' ? 'rgba(241, 245, 249, 0.52)' : 'rgba(255, 255, 255, 0.72)';
+          for (let x = -crossStep - crossOff; x < canvasWidth + crossStep; x += crossStep) {
+            for (let b = 0; b < 4; b++) {
+              const bx = x + b * 20;
+              const by = roadYAt(bx);
+              ctx.beginPath();
+              ctx.moveTo(bx, by + 6);
+              ctx.lineTo(bx + 12, by + 6 - slopeUnitY * 12);
+              ctx.lineTo(bx + 2, by + 39 - slopeUnitY * 12);
+              ctx.lineTo(bx - 10, by + 39);
+              ctx.closePath();
+              ctx.fill();
+            }
+          }
+
+          // Wet Asphalt Neon Reflections (in rain, night, or sunset)
+          if (curWeather === 'rain' || theme === 'night' || theme === 'sunset') {
+            const reflStep = 145;
+            const reflOff = groundScroll % reflStep;
+            const neonColors = ['rgba(56, 189, 248, 0.34)', 'rgba(244, 114, 182, 0.32)', 'rgba(251, 191, 36, 0.28)'];
+            const ribCount = curWeather === 'rain' ? 3 : 1;
+            let colorIdx = Math.floor(groundScroll / reflStep);
+            for (let x = -reflStep - reflOff; x < canvasWidth + reflStep; x += reflStep) {
+              ctx.fillStyle = neonColors[((colorIdx % 3) + 3) % 3];
+              colorIdx++;
+              for (let r = 0; r < ribCount; r++) {
+                const shimmer = Math.sin(windTime * 4 + colorIdx + r * 1.4) * 5;
+                const rx = x + r * 9 + shimmer;
+                const ry = roadYAt(rx) + 12 + r * 10;
+                const rw = curWeather === 'rain' ? 36 - r * 5 : 44;
+                ctx.beginPath();
+                ctx.ellipse(rx, ry, rw * 0.5, curWeather === 'rain' ? 2.2 : 3.2, -inclineAngle, 0, Math.PI * 2);
+                ctx.fill();
+              }
+            }
+          }
+        }
+      }
+      ctx.restore(); // End road clip
+
+      // 4. Road edge curb cap
+      ctx.strokeStyle = palette.curb[toneKey];
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(-20, roadLeftY);
+      ctx.lineTo(canvasWidth + 20, roadRightY);
+      ctx.stroke();
+
+      // 5. Stage roadside curb & foreground verge props
+      if (stageId === 'kamakura') {
+        // Low coastal driftwood rope bollards along top curb
+        const postStep = 220;
+        const postOff = groundScroll % postStep;
+        ctx.strokeStyle = theme === 'night' ? '#4F5D66' : '#B59B78';
+        ctx.fillStyle = theme === 'night' ? '#36434D' : '#8E7354';
+        ctx.lineWidth = 1.4;
+        for (let x = -postStep - postOff; x < canvasWidth + postStep; x += postStep) {
+          const py = roadYAt(x);
+          const nextX = x + postStep;
+          const nextPy = roadYAt(nextX);
+          ctx.beginPath();
+          ctx.moveTo(x, py - 7);
+          ctx.quadraticCurveTo((x + nextX) * 0.5, (py + nextPy) * 0.5 - 1, nextX, nextPy - 7);
+          ctx.stroke();
+          ctx.fillRect(x - 2, py - 9, 4, 9);
+        }
+      } else if (stageId === 'kyoto') {
+        // Low miniature granite garden lanterns along mossy verge
+        const lanternStep = 360;
+        const lanternOff = groundScroll % lanternStep;
+        const stoneCol = theme === 'night' ? '#4B524E' : '#9E978B';
+        const mossCol = theme === 'night' ? '#243C29' : '#557A46';
+        for (let x = -lanternStep - lanternOff; x < canvasWidth + lanternStep; x += lanternStep) {
+          const ly = roadYAt(x);
+          ctx.fillStyle = stoneCol;
+          ctx.fillRect(x - 3, ly - 10, 6, 10);
+          ctx.fillRect(x - 5, ly - 13, 10, 3);
+          ctx.fillStyle = mossCol;
+          ctx.fillRect(x - 6, ly - 2, 12, 2);
+          if (theme === 'night' || theme === 'sunset') {
+            ctx.fillStyle = '#FDE68A';
+            ctx.fillRect(x - 1.5, ly - 8, 3, 3);
+            drawGlow(x, ly - 7, 22, (theme === 'night' ? 0.35 : 0.16) * layerAlpha);
+            ctx.globalAlpha = layerAlpha;
+          }
+        }
+      } else if (stageId === 'hokkaido') {
+        // Swaying Furano / Biei lavender clusters along upper verge and foreground embankment
+        const drawLavenderTuft = (lx: number, ly: number, phaseSeed: number, tall: boolean) => {
+          const sway = Math.sin(windTime * 2.6 + phaseSeed) * 2.2;
+          const stemCol = theme === 'night' ? '#2B4236' : '#5B8059';
+          const bloomDk = theme === 'night' ? '#4C3B78' : '#7C3AED';
+          const bloomLt = theme === 'night' ? '#6D56A3' : '#A78BFA';
+          const hScale = tall ? 1.25 : 0.9;
+          ctx.strokeStyle = stemCol;
+          ctx.lineWidth = 1.3;
+          for (let s = -1; s <= 1; s++) {
+            const sx = lx + s * 4;
+            const tx = sx + sway + s * 1.4;
+            const ty = ly - (9 + (s === 0 ? 3 : 0)) * hScale;
+            ctx.beginPath();
+            ctx.moveTo(sx, ly);
+            ctx.lineTo(tx, ty);
+            ctx.stroke();
+            ctx.fillStyle = s === 0 ? bloomLt : bloomDk;
+            ctx.beginPath();
+            ctx.ellipse(tx, ty - 2, 2.2 * hScale, 3.8 * hScale, 0.12 * s, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        };
+        const lavStep = 48;
+        const lavOff = groundScroll % lavStep;
+        const baseLavIdx = Math.floor(groundScroll / lavStep);
+        for (let idx = -1; idx < Math.ceil(canvasWidth / lavStep) + 2; idx++) {
+          const worldIdx = baseLavIdx + idx;
+          const bx = idx * lavStep - lavOff;
+          const by = roadYAt(bx);
+          drawLavenderTuft(bx, by - 1, worldIdx * 0.9, false);
+          drawLavenderTuft(bx + 18, by + 56, worldIdx * 1.3 + 2, true);
+        }
+      } else if (stageId === 'tokyo' && (theme === 'night' || curWeather === 'rain')) {
+        // Reflective roadside cat's-eye studs along asphalt edge
+        const studStep = 160;
+        const studOff = groundScroll % studStep;
+        let idx = Math.floor(groundScroll / studStep);
+        for (let x = -studStep - studOff; x < canvasWidth + studStep; x += studStep) {
+          const sy = roadYAt(x) + 1;
+          ctx.fillStyle = idx % 2 === 0 ? '#38BDF8' : '#FBBF24';
+          ctx.fillRect(x - 2, sy - 1.5, 4, 2.5);
+          idx++;
+        }
+      }
+
+      ctx.restore();
+    };
+
+    const tintedAssetCache = new Map<string, HTMLCanvasElement>();
+    const getTintedAsset = (
+      image: HTMLImageElement,
+      filterStr: string | null
+    ): HTMLImageElement | HTMLCanvasElement => {
+      if (!filterStr || !image.complete || image.naturalWidth <= 0) return image;
+      const key = `${image.src}|${filterStr}`;
+      const cached = tintedAssetCache.get(key);
+      if (cached) return cached;
+
+      const off = document.createElement('canvas');
+      off.width = image.naturalWidth;
+      off.height = image.naturalHeight;
+      const octx = off.getContext('2d');
+      if (!octx) return image;
+      octx.imageSmoothingEnabled = false;
+      octx.filter = filterStr;
+      octx.drawImage(image, 0, 0);
+      tintedAssetCache.set(key, off);
+      return off;
+    };
+
+    let cachedSkyKey = '';
+    let cachedSkyGrad: CanvasGradient | null = null;
 
     // ==========================================
     // MAIN RENDER LOOP (60 FPS / 30 FPS Battery Saver)
@@ -1812,19 +2842,33 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       if (state.lastWeather !== curWeather) {
         state.lastWeather = curWeather;
         state.particles = [];
+        const seedStage = getStageForDistance(previewDistanceRef.current ?? state.smoothDistance);
         const maxParticles = curWeather === 'rain' ? 85 : curWeather === 'autumn' ? 55 : (theme === 'night' ? 70 : 45);
         for (let i = 0; i < maxParticles; i++) {
-          state.particles.push(createParticle(width, height, theme, curWeather));
+          state.particles.push(createParticle(width, height, theme, curWeather, seedStage));
         }
       }
 
       const assets = assetsRef.current;
       ctx.imageSmoothingEnabled = false;
 
-      // Speed factor based on treadmill speed or simulated test speed
+      // Speed & incline physics damping for organic acceleration and deck tilt transitions
       const simSpeed = simulatedSpeedRef.current;
-      const speed = simSpeed > 0 ? simSpeed : metrics.speedKmh;
+      const rawSpeed = simSpeed > 0 ? simSpeed : metrics.speedKmh;
+      const speedLerp = 1 - Math.exp(-Math.max(0, dt) * 6.5);
+      state.smoothSpeed += (rawSpeed - state.smoothSpeed) * speedLerp;
+      if (rawSpeed <= 0.1 && state.smoothSpeed < 0.08) {
+        state.smoothSpeed = 0;
+      }
+      const speed = state.smoothSpeed;
       const isMoving = speed > 0.15;
+
+      const targetIncline = Math.min(20, Math.max(0, metrics.inclineLevel));
+      const inclineLerp = 1 - Math.exp(-Math.max(0, dt) * 4.5);
+      state.smoothIncline += (targetIncline - state.smoothIncline) * inclineLerp;
+      if (Math.abs(targetIncline - state.smoothIncline) < 0.02) {
+        state.smoothIncline = targetIncline;
+      }
 
       // 1. Continuous Distance Tracking (Never freezes or teleports landmarks)
       if (previewDistanceRef.current !== null) {
@@ -1834,12 +2878,16 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
         state.smoothDistance += (speed / 3.6) * dt;
       }
 
-      if (metrics.distanceMeters > 0 && simSpeed === 0 && previewStageIdRef.current === null) {
-        const distDiff = metrics.distanceMeters - state.smoothDistance;
-        if (Math.abs(distDiff) > 25) {
-          state.smoothDistance = metrics.distanceMeters;
-        } else {
-          state.smoothDistance += distDiff * Math.min(1.0, dt * 2.5);
+      if (simSpeed === 0 && previewStageIdRef.current === null) {
+        if (metrics.distanceMeters > 0) {
+          const distDiff = metrics.distanceMeters - state.smoothDistance;
+          if (Math.abs(distDiff) > 25) {
+            state.smoothDistance = metrics.distanceMeters;
+          } else {
+            state.smoothDistance += distDiff * Math.min(1.0, dt * 2.5);
+          }
+        } else if (rawSpeed <= 0.15 && metrics.elapsedSeconds <= 1) {
+          state.smoothDistance = 0;
         }
       }
       const currentDistanceMeters = state.smoothDistance;
@@ -1849,7 +2897,7 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       const pacerSpeed = pacerSpeedRef.current;
       if (pacerEnabled && (isMoving || speed > 0.1)) {
         state.pacerDistance += (pacerSpeed / 3.6) * dt;
-        const pacerCadence = 2.5 + (pacerSpeed - 6.0) * 0.12;
+        const pacerCadence = Math.max(1.2, Math.min(4.0, 1.3 + (pacerSpeed / 10) * 1.8));
         state.pacerCadencePhase += dt * pacerCadence * Math.PI * 2;
         if (state.pacerCadencePhase > 20000 * Math.PI) state.pacerCadencePhase %= 2 * Math.PI;
       }
@@ -1857,6 +2905,9 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
 
       if (Math.floor(windTime * 4) !== Math.floor((windTime - dt) * 4)) {
         setPacerDeltaDisplay(pacerDeltaMeters);
+        if (simSpeed > 0 || previewStageIdRef.current !== null) {
+          setDemoDistanceMeters(Math.round(state.smoothDistance));
+        }
       }
 
       // 2. Continuous Parallax Scrolling (Zero seams, zero hitching)
@@ -1875,21 +2926,28 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       if (state.farScroll > 1000000) state.farScroll %= 1000;
       const farScroll = state.farScroll;
 
-      // Incline slope calculation (0 to 20 level -> 0° to 12° slope)
-      const inclineAngle = (Math.min(20, metrics.inclineLevel) / 20) * (10 * Math.PI / 180);
+      // Incline slope calculation (smoothed 0 to 20 level -> 0° to 10° slope)
+      const inclineAngle = (Math.min(20, state.smoothIncline) / 20) * (10 * Math.PI / 180);
 
       // Cadence calculation: steps per second
       const stepRate = isMoving ? Math.min(4.0, 1.3 + (speed / 10) * 1.8) : 0;
+      let footstruckThisFrame = false;
       if (isMoving) {
         state.cadencePhase += dt * stepRate * Math.PI * 2;
         state.companionPhase += dt * (stepRate * 1.15) * Math.PI * 2;
-        if (state.cadencePhase > 20000 * Math.PI) state.cadencePhase %= 2 * Math.PI;
+        if (state.cadencePhase > 20000 * Math.PI) {
+          state.cadencePhase %= 2 * Math.PI;
+          state.lastFootstepPhase = Math.floor(state.cadencePhase / Math.PI);
+        }
         if (state.companionPhase > 20000 * Math.PI) state.companionPhase %= 2 * Math.PI;
 
-        // Trigger footstep sound at bottom of stride
+        // Trigger footstep sound & micro dust/splash particles at bottom of stride
         const currentHalf = Math.floor(state.cadencePhase / Math.PI);
-        if (currentHalf > state.lastFootstepPhase) {
+        if (currentHalf < state.lastFootstepPhase) {
           state.lastFootstepPhase = currentHalf;
+        } else if (currentHalf > state.lastFootstepPhase) {
+          state.lastFootstepPhase = currentHalf;
+          footstruckThisFrame = true;
           if (soundEnabled) {
             playFootstepTone();
           }
@@ -1901,30 +2959,41 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       ctx.clearRect(0, 0, width, height);
 
       // ------------------------------------------
-      // 1. SKY GRADIENT
+      // 1. SKY GRADIENT (Cached per theme + viewport height)
       // ------------------------------------------
-      const skyGrad = ctx.createLinearGradient(0, 0, 0, height);
-      if (theme === 'sakura') {
-        skyGrad.addColorStop(0, '#E1ECF4'); // Soft powder blue
-        skyGrad.addColorStop(0.5, '#F7EDF0'); // Pale petal pink
-        skyGrad.addColorStop(1, '#FAF7F2'); // Warm oat horizon
-      } else if (theme === 'countryside') {
-        skyGrad.addColorStop(0, '#D4EBF8'); // Crisp morning sky
-        skyGrad.addColorStop(0.6, '#F8F6EB'); // Sunny cream
-        skyGrad.addColorStop(1, '#EFE8D8'); // Gentle hill base
-      } else if (theme === 'sunset') {
-        skyGrad.addColorStop(0, '#4A334B'); // Plum dusk
-        skyGrad.addColorStop(0.35, '#C46849'); // Terracotta warm glow
-        skyGrad.addColorStop(0.7, '#E9A668'); // Golden apricot
-        skyGrad.addColorStop(1, '#F7E7CD'); // Warm sand
-      } else {
-        // Night
-        skyGrad.addColorStop(0, '#0F1A24'); // Midnight indigo
-        skyGrad.addColorStop(0.5, '#1B2C3B'); // Soft navy
-        skyGrad.addColorStop(1, '#27384A'); // Atmospheric horizon
+      const skyKey = `${theme}|${Math.round(height)}`;
+      if (!cachedSkyGrad || cachedSkyKey !== skyKey) {
+        cachedSkyKey = skyKey;
+        const skyGrad = ctx.createLinearGradient(0, 0, 0, height);
+        if (theme === 'sakura') {
+          skyGrad.addColorStop(0, '#E1ECF4'); // Soft powder blue
+          skyGrad.addColorStop(0.5, '#F7EDF0'); // Pale petal pink
+          skyGrad.addColorStop(1, '#FAF7F2'); // Warm oat horizon
+        } else if (theme === 'countryside') {
+          skyGrad.addColorStop(0, '#D4EBF8'); // Crisp morning sky
+          skyGrad.addColorStop(0.6, '#F8F6EB'); // Sunny cream
+          skyGrad.addColorStop(1, '#EFE8D8'); // Gentle hill base
+        } else if (theme === 'sunset') {
+          skyGrad.addColorStop(0, '#4A334B'); // Plum dusk
+          skyGrad.addColorStop(0.35, '#C46849'); // Terracotta warm glow
+          skyGrad.addColorStop(0.7, '#E9A668'); // Golden apricot
+          skyGrad.addColorStop(1, '#F7E7CD'); // Warm sand
+        } else {
+          // Night
+          skyGrad.addColorStop(0, '#0F1A24'); // Midnight indigo
+          skyGrad.addColorStop(0.5, '#1B2C3B'); // Soft navy
+          skyGrad.addColorStop(1, '#27384A'); // Atmospheric horizon
+        }
+        cachedSkyGrad = skyGrad;
       }
-      ctx.fillStyle = skyGrad;
+      ctx.fillStyle = cachedSkyGrad;
       ctx.fillRect(0, 0, width, height);
+
+      // Soft overcast atmosphere glaze during rainy weather
+      if (curWeather === 'rain' && theme !== 'night') {
+        ctx.fillStyle = theme === 'sunset' ? 'rgba(54, 48, 66, 0.14)' : 'rgba(42, 64, 88, 0.16)';
+        ctx.fillRect(0, 0, width, height);
+      }
 
       // ------------------------------------------
       // 2. CELESTIAL BODY (Sun / Moon / Stars)
@@ -1954,17 +3023,53 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
             ctx.restore();
           }
         }
-        // Glowing Crescent Moon
+
+        // Occasional serene shooting star arcing across upper night sky
+        const meteorPeriod = 11.5;
+        const meteorT = windTime % meteorPeriod;
+        if (meteorT < 0.72 && curWeather !== 'rain') {
+          const meteorCycle = Math.floor(windTime / meteorPeriod);
+          const prog = meteorT / 0.72;
+          const ease = 1 - (1 - prog) * (1 - prog);
+          const startX = width * (0.28 + ((meteorCycle * 0.37) % 0.48));
+          const startY = height * (0.06 + ((meteorCycle * 0.19) % 0.14));
+          const mx = startX + ease * 135;
+          const my = startY + ease * 58;
+          const tailLen = 46 * Math.sin(prog * Math.PI);
+          const mAlpha = Math.sin(prog * Math.PI) * 0.92;
+          const mGrad = ctx.createLinearGradient(mx - tailLen, my - tailLen * 0.43, mx, my);
+          mGrad.addColorStop(0, 'rgba(180, 225, 255, 0)');
+          mGrad.addColorStop(1, `rgba(255, 252, 236, ${mAlpha})`);
+          ctx.save();
+          ctx.strokeStyle = mGrad;
+          ctx.lineWidth = 1.6;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(mx - tailLen, my - tailLen * 0.43);
+          ctx.lineTo(mx, my);
+          ctx.stroke();
+          ctx.fillStyle = `rgba(255, 255, 255, ${mAlpha})`;
+          ctx.beginPath();
+          ctx.arc(mx, my, 1.6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+        // Glowing Crescent Moon with Gentle Starlight Twinkle
         const moonX = width * 0.82;
         const moonY = height * 0.18;
+        const moonTwinkle = 0.5 + 0.5 * Math.sin(windTime * 1.6);
         ctx.fillStyle = 'rgba(255, 248, 200, 0.15)';
         ctx.beginPath();
-        ctx.arc(moonX, moonY, 44, 0, Math.PI * 2);
+        ctx.arc(moonX, moonY, 44 + moonTwinkle * 4, 0, Math.PI * 2);
         ctx.fill();
 
         if (assets.bgMoonCrescent) {
-          // PixelLab moon is an 8x8 sheet of 32x32 cells (cell 0,0 is a single crisp golden crescent moon)
+          // PixelLab 8x8 sheet: (0,0) plain crescent & (1,0) sparkled crescent share identical body pixels
           drawSprite(assets.bgMoonCrescent, 8, 8, 0, 0, moonX - 28, moonY - 28, 56, 56);
+          ctx.save();
+          ctx.globalAlpha = 0.25 + 0.75 * moonTwinkle;
+          drawSprite(assets.bgMoonCrescent, 8, 8, 1, 0, moonX - 28, moonY - 28, 56, 56);
+          ctx.restore();
         } else {
           ctx.fillStyle = '#FFF8D6';
           ctx.beginPath();
@@ -1976,21 +3081,23 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
           ctx.fill();
         }
       } else if (theme === 'sunset') {
-        // Large Golden Setting Sun
+        // Large Golden Setting Sun behind Warm Clouds
         const sunX = width * 0.72;
         const sunY = height * 0.40;
-        const sunGlow = ctx.createRadialGradient(sunX, sunY, 15, sunX, sunY, 90);
+        const sunGlowRadius = 90 + Math.sin(windTime * 1.3) * 6;
+        const sunGlow = ctx.createRadialGradient(sunX, sunY, 15, sunX, sunY, sunGlowRadius);
         sunGlow.addColorStop(0, 'rgba(255, 220, 150, 0.9)');
         sunGlow.addColorStop(0.5, 'rgba(235, 120, 75, 0.35)');
         sunGlow.addColorStop(1, 'rgba(235, 120, 75, 0)');
         ctx.fillStyle = sunGlow;
         ctx.beginPath();
-        ctx.arc(sunX, sunY, 90, 0, Math.PI * 2);
+        ctx.arc(sunX, sunY, sunGlowRadius, 0, Math.PI * 2);
         ctx.fill();
 
         if (assets.bgSunSunset) {
-          const sunSize = 100;
-          drawSprite(assets.bgSunSunset, 4, 4, 0, 0, sunX - sunSize / 2, sunY - sunSize / 2, sunSize, sunSize);
+          // Cell (2, 1) renders the setting amber sun tucked behind warm terracotta clouds
+          const sunSize = 112;
+          drawSprite(assets.bgSunSunset, 4, 4, 2, 1, sunX - sunSize / 2, sunY - sunSize / 2, sunSize, sunSize);
         } else {
           ctx.fillStyle = '#FFF2D6';
           ctx.beginPath();
@@ -2042,11 +3149,12 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
         if (assets.bgCloud) {
           const cw = 110 * cloudScale;
           const ch = 110 * cloudScale;
+          const cloudImg = getTintedAsset(assets.bgCloud, getThemeLayerFilter(theme, 'cloud'));
           ctx.save();
-          if (theme === 'night') ctx.globalAlpha = 0.45;
-          else if (theme === 'sunset') ctx.globalAlpha = 0.85;
-          // Single isolated fluffy cloud asset (256x256)
-          ctx.drawImage(assets.bgCloud, cloudX, cloudY, cw, ch);
+          if (theme === 'night') ctx.globalAlpha = 0.68;
+          else if (theme === 'sunset') ctx.globalAlpha = 0.88;
+          // 2x2 pixel-art cloud sheet: cycle across 4 distinct shapes
+          drawSprite(cloudImg, 2, 2, i % 2, Math.floor(i / 2) % 2, cloudX, cloudY, cw, ch);
           ctx.restore();
         } else {
           drawCloud(cloudX, cloudY, cloudScale);
@@ -2054,49 +3162,82 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       }
 
       // ------------------------------------------
-      // 4. DISTANT MOUNTAINS & SACRED MOUNT FUJI / SKY LANDMARK
+      // 4. DISTANT MOUNTAINS & SACRED MOUNT FUJI / SKY LANDMARK (Seamless Stage Crossfade)
       // ------------------------------------------
-      const curStageId = previewStageIdRef.current || getStageForDistance(currentDistanceMeters);
+      const curStageId = getStageForDistance(currentDistanceMeters);
+      if (curStageId !== state.activeStageId) {
+        state.prevStageId = state.activeStageId;
+        state.activeStageId = curStageId;
+        state.stageBlend = 0;
+        for (let i = 0; i < state.particles.length; i++) {
+          state.particles[i].color = getParticleColor(theme, curWeather, curStageId);
+        }
+      } else if (state.stageBlend < 1) {
+        state.stageBlend = Math.min(1, state.stageBlend + dt / 1.8);
+      }
+      const rawBlend = state.stageBlend;
+      const stageMix = rawBlend * rawBlend * (3 - 2 * rawBlend);
+      const isCrossfadingStage = rawBlend < 1 && state.prevStageId !== state.activeStageId;
+
+      // Kamakura Coastal Seagulls in Upper Sky (crossfades smoothly at stage boundaries)
+      const gullAlpha = isCrossfadingStage
+        ? (state.activeStageId === 'kamakura' ? stageMix : state.prevStageId === 'kamakura' ? 1 - stageMix : 0)
+        : (curStageId === 'kamakura' ? 1 : 0);
+      drawCoastalSeagulls(width, height, windTime, farScroll, theme, gullAlpha);
+
       const mountainY = height * 0.58;
 
-      // Atmospheric distant mountain base fill
-      const farMountainBaseColor = curStageId === 'tokyo'
-        ? (theme === 'night' ? '#141829' : '#312B45')
-        : curStageId === 'kyoto'
-        ? (theme === 'night' ? '#181A22' : '#73574A')
-        : curStageId === 'hokkaido'
-        ? (theme === 'night' ? '#151D2A' : '#9EB5C7')
-        : (theme === 'night' ? '#162232' : theme === 'sunset' ? '#6E3E40' : theme === 'sakura' ? '#C2C8DE' : '#B4C9BC');
-      ctx.fillStyle = farMountainBaseColor;
+      const getFarMountainBaseColor = (stId: StageId) =>
+        stId === 'tokyo'
+          ? (theme === 'night' ? '#141829' : '#312B45')
+          : stId === 'kyoto'
+          ? (theme === 'night' ? '#181A22' : '#73574A')
+          : stId === 'hokkaido'
+          ? (theme === 'night' ? '#151D2A' : '#9EB5C7')
+          : (theme === 'night' ? '#162232' : theme === 'sunset' ? '#6E3E40' : theme === 'sakura' ? '#C2C8DE' : '#B4C9BC');
+
+      // Atmospheric distant mountain base fill (with smooth stage blend)
+      ctx.fillStyle = getFarMountainBaseColor(isCrossfadingStage ? state.prevStageId : curStageId);
       ctx.fillRect(-50, mountainY, width + 100, height - mountainY);
+      if (isCrossfadingStage) {
+        ctx.save();
+        ctx.globalAlpha = stageMix;
+        ctx.fillStyle = getFarMountainBaseColor(state.activeStageId);
+        ctx.fillRect(-50, mountainY, width + 100, height - mountainY);
+        ctx.restore();
+      }
 
       // A. Distant Sky Landmark (Fuji / Kyoto Pagoda / Tokyo Tower)
       const skyLandmarkX = ((width * 0.42 - farScroll * 0.4) % (width + 500) + width + 500) % (width + 500) - 150;
       const skyLandmarkBaseY = height * 0.68;
 
-      if (curStageId === 'kamakura') {
-        if (assets.bgFuji) {
+      const drawSkyLandmarkForStage = (stId: StageId, layerAlpha: number) => {
+        if (layerAlpha <= 0.01) return;
+        if (stId === 'kamakura' && assets.bgFuji) {
           const fujiDrawW = 460;
           const fujiDrawH = 460;
           const fujiDrawX = skyLandmarkX - fujiDrawW / 2;
           const fujiDrawY = skyLandmarkBaseY - fujiDrawH * 0.92;
 
           ctx.save();
-          if (theme === 'night') {
-            ctx.filter = 'brightness(0.68) saturate(0.85) hue-rotate(-10deg)';
-          } else if (theme === 'sunset') {
-            ctx.filter = 'brightness(0.95) saturate(1.15) hue-rotate(-8deg)';
-          }
-          ctx.drawImage(assets.bgFuji, fujiDrawX, fujiDrawY, fujiDrawW, fujiDrawH);
+          ctx.globalAlpha = layerAlpha;
+          ctx.drawImage(
+            getTintedAsset(assets.bgFuji, getThemeLayerFilter(theme, 'landmark')),
+            fujiDrawX,
+            fujiDrawY,
+            fujiDrawW,
+            fujiDrawH
+          );
 
-          // Phase 2: Diamond Shimmer on Mount Fuji's Snowy Summit
+          // Diamond Shimmer on Mount Fuji's Snowy Summit
           const shimmerT = (windTime * 1.2) % 7.0;
           if (shimmerT < 1.0) {
             const sProgress = shimmerT / 1.0;
-            const sAlpha = Math.sin(sProgress * Math.PI) * (theme === 'night' ? 0.7 : 0.95);
+            const sAlpha = Math.sin(sProgress * Math.PI) * (theme === 'night' ? 0.7 : 0.95) * layerAlpha;
             const sX = fujiDrawX + fujiDrawW * 0.48;
             const sY = fujiDrawY + fujiDrawH * 0.22;
             ctx.save();
+            ctx.globalAlpha = 1;
             ctx.fillStyle = theme === 'night' ? `rgba(200, 230, 255, ${sAlpha})` : `rgba(255, 255, 255, ${sAlpha})`;
             ctx.beginPath();
             ctx.arc(sX, sY, 2.5, 0, Math.PI * 2);
@@ -2110,71 +3251,142 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
             ctx.restore();
           }
           ctx.restore();
-        }
-      } else if (curStageId === 'kyoto') {
-        if (assets.bgKyotoPagoda) {
+        } else if (stId === 'kyoto' && assets.bgKyotoPagoda) {
           const pagodaW = 340;
           const pagodaH = 354;
           const pagodaX = skyLandmarkX - pagodaW / 2;
           const pagodaY = skyLandmarkBaseY - pagodaH * 0.88;
           ctx.save();
-          if (theme === 'night') {
-            ctx.filter = 'brightness(0.68) saturate(0.85) hue-rotate(-10deg)';
-          } else if (theme === 'sunset') {
-            ctx.filter = 'brightness(0.95) saturate(1.15) hue-rotate(-8deg)';
+          ctx.globalAlpha = layerAlpha;
+          ctx.drawImage(
+            getTintedAsset(assets.bgKyotoPagoda, getThemeLayerFilter(theme, 'landmark')),
+            pagodaX,
+            pagodaY,
+            pagodaW,
+            pagodaH
+          );
+          if (theme === 'night' || theme === 'sunset') {
+            const pFlicker = 0.88 + 0.12 * Math.sin(windTime * 4.2);
+            const pAlpha = (theme === 'night' ? 0.42 : 0.20) * pFlicker * layerAlpha;
+            drawGlow(pagodaX + pagodaW * 0.47, pagodaY + pagodaH * 0.505, 36, pAlpha);
+            drawGlow(pagodaX + pagodaW * 0.48, pagodaY + pagodaH * 0.835, 42, pAlpha);
+            drawGlow(pagodaX + pagodaW * 0.21, pagodaY + pagodaH * 0.88, 22, pAlpha * 0.8);
+            drawGlow(pagodaX + pagodaW * 0.72, pagodaY + pagodaH * 0.88, 22, pAlpha * 0.8);
           }
-          ctx.drawImage(assets.bgKyotoPagoda, pagodaX, pagodaY, pagodaW, pagodaH);
           ctx.restore();
-        }
-      } else if (curStageId === 'tokyo') {
-        if (assets.bgTokyoTower) {
+        } else if (stId === 'hokkaido' && assets.bgHokkaidoYotei) {
+          const yoteiW = 500;
+          const yoteiH = 500;
+          const yoteiX = skyLandmarkX - yoteiW / 2;
+          const yoteiY = skyLandmarkBaseY - yoteiH * 0.90;
+          ctx.save();
+          ctx.globalAlpha = layerAlpha;
+          ctx.drawImage(
+            getTintedAsset(assets.bgHokkaidoYotei, getThemeLayerFilter(theme, 'landmark')),
+            yoteiX,
+            yoteiY,
+            yoteiW,
+            yoteiH
+          );
+          ctx.restore();
+        } else if (stId === 'tokyo' && assets.bgTokyoTower) {
           const towerW = 210;
           const towerH = 415;
           const towerX = skyLandmarkX - towerW / 2;
           const towerY = skyLandmarkBaseY - towerH * 0.95;
-          ctx.save();
-          const haloGrad = ctx.createRadialGradient(towerX + towerW / 2, towerY + towerH * 0.35, 10, towerX + towerW / 2, towerY + towerH * 0.35, 120);
-          haloGrad.addColorStop(0, 'rgba(255, 160, 60, 0.28)');
-          haloGrad.addColorStop(1, 'rgba(255, 120, 30, 0)');
-          ctx.fillStyle = haloGrad;
-          ctx.beginPath();
-          ctx.arc(towerX + towerW / 2, towerY + towerH * 0.35, 120, 0, Math.PI * 2);
-          ctx.fill();
+          const towerFilter = theme === 'night'
+            ? null
+            : theme === 'sunset'
+            ? 'brightness(0.92) saturate(1.06)'
+            : 'brightness(0.80) saturate(0.72) contrast(0.96)';
 
-          ctx.drawImage(assets.bgTokyoTower, towerX, towerY, towerW, towerH);
+          ctx.save();
+          ctx.globalAlpha = layerAlpha;
+          if (theme === 'night' || theme === 'sunset') {
+            const deckPulse = 0.90 + 0.10 * Math.sin(windTime * 2.4);
+            const mainHalo = ctx.createRadialGradient(
+              towerX + towerW * 0.5,
+              towerY + towerH * 0.52,
+              8,
+              towerX + towerW * 0.5,
+              towerY + towerH * 0.52,
+              115
+            );
+            mainHalo.addColorStop(0, `rgba(255, 168, 68, ${(theme === 'night' ? 0.34 : 0.18) * deckPulse})`);
+            mainHalo.addColorStop(1, 'rgba(255, 120, 30, 0)');
+            ctx.fillStyle = mainHalo;
+            ctx.beginPath();
+            ctx.arc(towerX + towerW * 0.5, towerY + towerH * 0.52, 115, 0, Math.PI * 2);
+            ctx.fill();
+
+            drawGlow(towerX + towerW * 0.5, towerY + towerH * 0.22, 68, (theme === 'night' ? 0.36 : 0.16) * deckPulse);
+          }
+
+          ctx.drawImage(getTintedAsset(assets.bgTokyoTower, towerFilter), towerX, towerY, towerW, towerH);
+
+          // Signature blinking red aviation warning beacon on needle spire tip at sunset/night
+          if (theme === 'night' || theme === 'sunset') {
+            const beaconPulse = Math.max(0, Math.sin(windTime * 3.1));
+            if (beaconPulse > 0.08) {
+              const bx = towerX + towerW * 0.50;
+              const by = towerY + towerH * 0.025;
+              const bGrad = ctx.createRadialGradient(bx, by, 0, bx, by, 12);
+              bGrad.addColorStop(0, `rgba(255, 70, 70, ${0.95 * beaconPulse})`);
+              bGrad.addColorStop(0.45, `rgba(255, 40, 40, ${0.42 * beaconPulse})`);
+              bGrad.addColorStop(1, 'rgba(255, 30, 30, 0)');
+              ctx.fillStyle = bGrad;
+              ctx.beginPath();
+              ctx.arc(bx, by, 12, 0, Math.PI * 2);
+              ctx.fill();
+            }
+          }
           ctx.restore();
         }
+      };
+
+      if (isCrossfadingStage) {
+        drawSkyLandmarkForStage(state.prevStageId, 1 - stageMix);
+        drawSkyLandmarkForStage(state.activeStageId, stageMix);
+      } else {
+        drawSkyLandmarkForStage(curStageId, 1);
       }
 
       // B. Distant Mountain Ridge Layer (Seamless 1536x384 parallax strip in front of Fuji)
-      // Solid 100% opacity to completely block what is behind!
-      const curMountainImg = curStageId === 'hokkaido'
-        ? (assets.bgHokkaidoSnow || assets.bgMountains)
-        : assets.bgMountains;
+      const mDrawW = 1000;
+      const mDrawH = 250;
+      const startX = -((farScroll * 0.6) % mDrawW);
 
-      if (curMountainImg) {
-        const mDrawW = 1000;
-        const mDrawH = 250;
-        const startX = -((farScroll * 0.6) % mDrawW);
+      const drawMountainRidgeForStage = (stId: StageId, layerAlpha: number) => {
+        if (layerAlpha <= 0.01) return;
+        const mImg = stId === 'hokkaido'
+          ? (assets.bgHokkaidoSnow || assets.bgMountains)
+          : assets.bgMountains;
+        if (!mImg) return;
         ctx.save();
-        if (theme === 'night') {
-          ctx.filter = 'brightness(0.65) saturate(0.85) hue-rotate(-10deg)';
-        } else if (theme === 'sunset') {
-          ctx.filter = 'brightness(0.92) saturate(1.15) hue-rotate(-8deg)';
-        }
-        // Overlap by 1px to guarantee zero seam gap (100% opaque!)
+        ctx.globalAlpha = layerAlpha;
+        const tintedMImg = getTintedAsset(mImg, getThemeLayerFilter(theme, 'mountain'));
+        // Overlap by 1px to guarantee zero seam gap
         for (let mx = startX - mDrawW; mx < width + mDrawW; mx += mDrawW - 1) {
-          ctx.drawImage(curMountainImg, mx, mountainY - 145, mDrawW, mDrawH);
+          ctx.drawImage(tintedMImg, mx, mountainY - 145, mDrawW, mDrawH);
         }
         ctx.restore();
+      };
+
+      if (isCrossfadingStage) {
+        drawMountainRidgeForStage(state.prevStageId, 1 - stageMix);
+        drawMountainRidgeForStage(state.activeStageId, stageMix);
+      } else {
+        drawMountainRidgeForStage(curStageId, 1);
       }
 
-      // Phase 2: Rolling Mountain Mist Wave (when weather === 'mist')
-      if (curWeather === 'mist') {
+      // Phase 2: Rolling Mountain Mist Wave (when weather === 'mist' or crossing scenic stage borders)
+      const transitionMistBoost = isCrossfadingStage ? Math.sin(stageMix * Math.PI) * 0.22 : 0;
+      if (curWeather === 'mist' || transitionMistBoost > 0.01) {
         ctx.save();
+        const mistOpacity = (curWeather === 'mist' ? (theme === 'night' ? 0.16 : 0.25) : 0) + transitionMistBoost;
         const mistGrad = ctx.createLinearGradient(0, mountainY - 50, 0, mountainY + 70);
         mistGrad.addColorStop(0, 'rgba(255, 255, 255, 0)');
-        mistGrad.addColorStop(0.5, theme === 'night' ? 'rgba(180, 205, 230, 0.16)' : 'rgba(255, 255, 255, 0.25)');
+        mistGrad.addColorStop(0.5, theme === 'night' ? `rgba(180, 205, 230, ${mistOpacity})` : `rgba(255, 255, 255, ${mistOpacity})`);
         mistGrad.addColorStop(1, 'rgba(255, 255, 255, 0)');
         ctx.fillStyle = mistGrad;
         ctx.beginPath();
@@ -2194,54 +3406,98 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       // ------------------------------------------
       const midHillY = height * 0.67;
 
-      // Solid meadow base fill down to road
-      const meadowBaseColor = curStageId === 'tokyo'
-        ? (theme === 'night' ? '#181524' : '#2A2438')
-        : curStageId === 'kyoto'
-        ? (theme === 'night' ? '#1A1816' : '#5A4634')
-        : curStageId === 'hokkaido'
-        ? (theme === 'night' ? '#1B221E' : '#4E6847')
-        : (theme === 'night' ? '#172720' : theme === 'sunset' ? '#6B4031' : theme === 'sakura' ? '#648858' : '#5D7E54');
-      ctx.fillStyle = meadowBaseColor;
+      const getMeadowBaseColor = (stId: StageId) =>
+        stId === 'tokyo'
+          ? (theme === 'night' ? '#181524' : '#2A2438')
+          : stId === 'kyoto'
+          ? (theme === 'night' ? '#1A1816' : '#5A4634')
+          : stId === 'hokkaido'
+          ? (theme === 'night' ? '#1B221E' : '#4E6847')
+          : (theme === 'night' ? '#172720' : theme === 'sunset' ? '#6B4031' : theme === 'sakura' ? '#648858' : '#5D7E54');
+
+      // Solid meadow base fill down to road (smoothly blended across stage transitions)
+      ctx.fillStyle = getMeadowBaseColor(isCrossfadingStage ? state.prevStageId : curStageId);
       ctx.fillRect(-50, midHillY, width + 100, height - midHillY);
-
-      const curMidImg = curStageId === 'tokyo'
-        ? (assets.bgTokyoSkyline || assets.bgHills)
-        : curStageId === 'kyoto'
-        ? (assets.bgKyotoBamboo || assets.bgHills)
-        : curStageId === 'hokkaido'
-        ? (assets.bgHokkaidoLavender || assets.bgHills)
-        : assets.bgHills;
-
-      if (curMidImg) {
-        // Seamless Parallax Layer (1536x384 strip, 100% solid opacity)
-        const hDrawW = 960;
-        const hDrawH = 240;
-        const startHX = -((midScroll * 1.0) % hDrawW);
+      if (isCrossfadingStage) {
         ctx.save();
-        if (theme === 'night') {
-          ctx.filter = 'brightness(0.58) saturate(0.85) hue-rotate(-5deg)';
-        } else if (theme === 'sunset') {
-          ctx.filter = 'brightness(0.92) saturate(1.12) hue-rotate(-5deg)';
-        }
-        // Overlap by 1px to guarantee zero seam gap (100% opaque!)
-        for (let hx = startHX - hDrawW; hx < width + hDrawW; hx += hDrawW - 1) {
-          ctx.drawImage(curMidImg, hx, midHillY - 108, hDrawW, hDrawH);
+        ctx.globalAlpha = stageMix;
+        ctx.fillStyle = getMeadowBaseColor(state.activeStageId);
+        ctx.fillRect(-50, midHillY, width + 100, height - midHillY);
+        ctx.restore();
+      }
+
+      const hDrawW = 960;
+      const hDrawH = 240;
+      const startHX = -((midScroll * 1.0) % hDrawW);
+
+      const drawMidHillsForStage = (stId: StageId, layerAlpha: number) => {
+        if (layerAlpha <= 0.01) return;
+        const midImg = stId === 'tokyo'
+          ? (assets.bgTokyoSkyline || assets.bgHills)
+          : stId === 'kyoto'
+          ? (assets.bgKyotoBamboo || assets.bgHills)
+          : stId === 'hokkaido'
+          ? (assets.bgHokkaidoLavender || assets.bgHills)
+          : assets.bgHills;
+
+        ctx.save();
+        ctx.globalAlpha = layerAlpha;
+        if (midImg) {
+          const tintedMidImg = getTintedAsset(midImg, getThemeLayerFilter(theme, 'hills'));
+          const showTokyoGlow = stId === 'tokyo' && (theme === 'night' || theme === 'sunset');
+          const skylineY = midHillY - 108;
+          // Overlap by 1px to guarantee zero seam gap
+          for (let hx = startHX - hDrawW; hx < width + hDrawW; hx += hDrawW - 1) {
+            ctx.drawImage(tintedMidImg, hx, skylineY, hDrawW, hDrawH);
+
+            // Vibrant nocturnal Izakaya neon sign pulse, vending glows, and cozy apartment window shimmer
+            if (showTokyoGlow && hx + hDrawW > -60 && hx < width + 60) {
+              const nightMult = theme === 'night' ? 1 : 0.45;
+              for (const [rx, ry, sw, sh, kind] of TOKYO_NEON_SIGNS) {
+                const sx = hx + hDrawW * rx;
+                const sy = skylineY + hDrawH * ry;
+                if (sx < -40 || sx > width + 40) continue;
+                const pulse = 0.78 + 0.22 * Math.sin(windTime * 2.4 + rx * 23);
+                ctx.fillStyle = kind === 'pink'
+                  ? `rgba(255, 118, 232, ${0.24 * pulse * nightMult})`
+                  : kind === 'cyan'
+                  ? `rgba(88, 240, 255, ${0.24 * pulse * nightMult})`
+                  : `rgba(170, 235, 255, ${0.22 * pulse * nightMult})`;
+                ctx.beginPath();
+                ctx.ellipse(sx, sy, sw * 0.75, sh * 0.75, 0, 0, Math.PI * 2);
+                ctx.fill();
+              }
+              for (const [wx, wy, ww, wh] of TOKYO_LIT_WINDOWS) {
+                const winX = hx + hDrawW * wx;
+                const winY = skylineY + hDrawH * wy;
+                if (winX < -30 || winX > width + 30) continue;
+                const shimmer = 0.65 + 0.35 * Math.sin(windTime * 1.1 + wx * 37 + wy * 19);
+                ctx.fillStyle = `rgba(255, 214, 128, ${0.22 * shimmer * nightMult})`;
+                ctx.fillRect(winX - ww / 2, winY - wh / 2, ww, wh);
+              }
+            }
+          }
+        } else {
+          ctx.fillStyle = getMeadowBaseColor(stId);
+          ctx.beginPath();
+          ctx.moveTo(-50, height);
+          for (let x = -50; x <= width + 100; x += 30) {
+            const hWave = Math.sin((x + midScroll * 0.65) * 0.005) * 32
+                        + Math.cos((x + midScroll * 0.65) * 0.012) * 14;
+            ctx.lineTo(x, midHillY - 18 + hWave);
+          }
+          ctx.lineTo(width + 100, height);
+          ctx.closePath();
+          ctx.fill();
         }
         ctx.restore();
+      };
+
+      if (isCrossfadingStage) {
+        drawMidHillsForStage(state.prevStageId, 1 - stageMix);
+        drawMidHillsForStage(state.activeStageId, stageMix);
       } else {
-        // Procedural hills fallback
-        ctx.fillStyle = meadowBaseColor;
-        ctx.beginPath();
-        ctx.moveTo(-50, height);
-        for (let x = -50; x <= width + 100; x += 30) {
-          const hWave = Math.sin((x + midScroll * 0.65) * 0.005) * 32 
-                      + Math.cos((x + midScroll * 0.65) * 0.012) * 14;
-          ctx.lineTo(x, midHillY - 18 + hWave);
-        }
-        ctx.lineTo(width + 100, height);
-        ctx.closePath();
-        ctx.fill();
+        drawMidHillsForStage(curStageId, 1);
       }
 
       // Phase 2: Low Meadow Ground Mist (when weather === 'mist')
@@ -2265,16 +3521,136 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       }
 
       // ==========================================
-      // PHASE 2 ENCOUNTER: RETRO ENODEN TRAIN (Scenic Horizon Railway)
+      // PHASE 2 ENCOUNTER: RETRO ENODEN TRAIN & COASTAL RAILWAY TRACK (Kamakura Only)
       // ==========================================
-      state.trainCooldown -= dt;
-      if (state.trainCooldown <= 0 && !state.trainActive) {
-        state.trainActive = true;
-        state.trainX = -380;
-        state.trainWhistlePlayed = false;
+      const trainW = 195;
+      const trainH = 80;
+      const trainBaseY = midHillY - trainH + 12;
+      const railY = trainBaseY + trainH - 1;
+      const wireY = trainBaseY + trainH * 0.015;
+
+      const kamakuraRailAlpha =
+        curStageId === 'kamakura'
+          ? 1
+          : isCrossfadingStage && state.prevStageId === 'kamakura'
+          ? 1 - stageMix
+          : 0;
+
+      // 1. Persistent Kamakura Enoden Railway Embankment, Sleepers, Steel Rails & Catenary Poles
+      if (kamakuraRailAlpha > 0.01) {
+        ctx.save();
+        ctx.globalAlpha = kamakuraRailAlpha;
+
+        const poleStep = 220;
+        const poleOff = ((midScroll % poleStep) + poleStep) % poleStep;
+        const poleColor = theme === 'night' ? '#2A3340' : theme === 'sunset' ? '#4A3B34' : '#4E5964';
+        const wireMainColor = theme === 'night' ? 'rgba(148, 168, 196, 0.34)' : 'rgba(42, 52, 65, 0.38)';
+        const wireSubColor = theme === 'night' ? 'rgba(148, 168, 196, 0.18)' : 'rgba(42, 52, 65, 0.20)';
+
+        // Catenary support masts along the track
+        ctx.fillStyle = poleColor;
+        ctx.strokeStyle = poleColor;
+        for (let px = -poleOff; px <= width + poleStep; px += poleStep) {
+          // Vertical mast from embankment up above messenger wire
+          ctx.fillRect(px - 1.5, wireY - 9, 3, railY - wireY + 13);
+          // Horizontal cantilever arm & diagonal brace
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.moveTo(px, wireY - 7);
+          ctx.lineTo(px + 14, wireY - 5);
+          ctx.moveTo(px, wireY + 2);
+          ctx.lineTo(px + 11, wireY);
+          ctx.stroke();
+          // Ceramic insulator
+          ctx.fillStyle = theme === 'night' ? '#64748B' : '#CBD5E1';
+          ctx.fillRect(px + 9, wireY - 6.5, 2.5, 2.5);
+          ctx.fillStyle = poleColor;
+        }
+
+        // Upper catenary messenger cable (gentle sag between poles) & vertical dropper hangers
+        ctx.strokeStyle = wireSubColor;
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(0, wireY - 5);
+        ctx.lineTo(width, wireY - 5);
+        const dropperStep = 44;
+        const dropperOff = ((midScroll % dropperStep) + dropperStep) % dropperStep;
+        for (let dx = -dropperOff; dx <= width + dropperStep; dx += dropperStep) {
+          ctx.moveTo(dx, wireY - 5);
+          ctx.lineTo(dx, wireY);
+        }
+        ctx.stroke();
+
+        // Lower pantograph contact wire
+        ctx.strokeStyle = wireMainColor;
+        ctx.lineWidth = 1.1;
+        ctx.beginPath();
+        ctx.moveTo(0, wireY);
+        ctx.lineTo(width, wireY);
+        ctx.stroke();
+
+        // Gravel ballast embankment bed underneath track
+        const ballastGrad = ctx.createLinearGradient(0, railY - 1, 0, railY + 8);
+        if (theme === 'night') {
+          ballastGrad.addColorStop(0, '#272E38');
+          ballastGrad.addColorStop(0.6, '#1B2028');
+          ballastGrad.addColorStop(1, 'rgba(15, 20, 26, 0)');
+        } else if (theme === 'sunset') {
+          ballastGrad.addColorStop(0, '#6E5549');
+          ballastGrad.addColorStop(0.65, '#4E3B32');
+          ballastGrad.addColorStop(1, 'rgba(62, 45, 36, 0)');
+        } else {
+          ballastGrad.addColorStop(0, '#7B746B');
+          ballastGrad.addColorStop(0.65, '#59534B');
+          ballastGrad.addColorStop(1, 'rgba(65, 60, 52, 0)');
+        }
+        ctx.fillStyle = ballastGrad;
+        ctx.fillRect(0, railY, width, 8);
+
+        // Wooden crossties / sleepers scrolling with midScroll
+        const tieStep = 9;
+        const tieOff = ((midScroll % tieStep) + tieStep) % tieStep;
+        ctx.fillStyle = theme === 'night' ? '#1A1614' : '#4A3525';
+        for (let tx = -tieOff; tx <= width + tieStep; tx += tieStep) {
+          ctx.fillRect(tx, railY + 0.5, 4.5, 3.2);
+        }
+        // Subtle sunlit top edge on wooden ties
+        ctx.fillStyle = theme === 'night' ? 'rgba(90, 80, 70, 0.25)' : 'rgba(168, 132, 98, 0.45)';
+        for (let tx = -tieOff; tx <= width + tieStep; tx += tieStep) {
+          ctx.fillRect(tx, railY + 0.5, 4.5, 0.9);
+        }
+
+        // Dark steel rail web
+        ctx.fillStyle = theme === 'night' ? '#1E242B' : '#2C333A';
+        ctx.fillRect(0, railY - 1.2, width, 2.2);
+
+        // Polished metallic rail head (top surface where train wheels roll)
+        ctx.fillStyle =
+          theme === 'night'
+            ? 'rgba(148, 163, 184, 0.65)'
+            : theme === 'sunset'
+            ? 'rgba(253, 210, 168, 0.85)'
+            : 'rgba(226, 232, 240, 0.88)';
+        ctx.fillRect(0, railY - 1.4, width, 1.0);
+
+        ctx.restore();
       }
 
-      if (state.trainActive) {
+      if (curStageId !== 'kamakura') {
+        if (state.trainActive) {
+          state.trainActive = false;
+          state.trainWhistlePlayed = false;
+        }
+      } else {
+        state.trainCooldown -= dt;
+        if (state.trainCooldown <= 0 && !state.trainActive) {
+          state.trainActive = true;
+          state.trainX = -380;
+          state.trainWhistlePlayed = false;
+        }
+      }
+
+      if (curStageId === 'kamakura' && state.trainActive) {
         const trainSpeed = 135 + (isMoving ? speed * 10 : 25);
         state.trainX += trainSpeed * dt;
 
@@ -2289,25 +3665,142 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
         }
 
         if (assets.encounterTrain && state.trainX >= -400 && state.trainX <= width + 400) {
-          const trainW = 195;
-          const trainH = 80;
-          const trainY = midHillY - trainH + 12;
+          // Subtle "gatan-goton" rail-joint micro-suspension rhythm while keeping wheels planted on rail
+          const jointPhase = ((state.trainX * 0.075) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2);
+          const jointBounce =
+            (jointPhase < 0.55
+              ? Math.sin((jointPhase / 0.55) * Math.PI)
+              : jointPhase > 0.85 && jointPhase < 1.4
+              ? Math.sin(((jointPhase - 0.85) / 0.55) * Math.PI) * 0.7
+              : 0) * 0.7;
+          const trainY = trainBaseY - jointBounce;
 
           ctx.save();
-          if (theme === 'night') {
-            ctx.filter = 'brightness(0.68) saturate(0.9)';
-          } else if (theme === 'sunset') {
-            ctx.filter = 'brightness(0.95) saturate(1.15) hue-rotate(-6deg)';
-          }
-          ctx.drawImage(assets.encounterTrain, state.trainX, trainY, trainW, trainH);
 
-          // Cozy glowing passenger windows
-          ctx.fillStyle = theme === 'night' 
-            ? 'rgba(255, 230, 140, 0.55)' 
-            : theme === 'sunset'
-            ? 'rgba(255, 240, 180, 0.40)'
-            : 'rgba(255, 255, 230, 0.28)';
-          ctx.fillRect(state.trainX + 22, trainY + 24, trainW - 44, 13);
+          // Dark under-chassis shadow cast onto the sleepers & ballast directly under the train
+          ctx.fillStyle = theme === 'night' ? 'rgba(5, 8, 12, 0.72)' : 'rgba(20, 18, 15, 0.52)';
+          ctx.beginPath();
+          ctx.roundRect(state.trainX + 8, railY - 1, trainW - 16, 4.5, 2);
+          ctx.fill();
+
+          if (theme === 'night' || theme === 'sunset') {
+            drawGlow(state.trainX + trainW * 0.5, trainY + trainH * 0.52, 74, theme === 'night' ? 0.35 : 0.2);
+          }
+          ctx.drawImage(
+            getTintedAsset(assets.encounterTrain, getThemeLayerFilter(theme, 'train')),
+            state.trainX,
+            trainY,
+            trainW,
+            trainH
+          );
+
+          // Spinning wheel hub glints & rail-wheel contact highlights at the 4 bogie wheel centers
+          const wheelNorms = [0.174, 0.298, 0.700, 0.824] as const;
+          const wheelAngle = state.trainX * 0.22;
+          const wheelCenterY = trainY + trainH - 4.2;
+          for (const wn of wheelNorms) {
+            const wx = state.trainX + trainW * wn;
+            // Rotating spoke glint inside wheel rim
+            const gx = wx + Math.cos(wheelAngle) * 1.8;
+            const gy = wheelCenterY + Math.sin(wheelAngle) * 1.8;
+            ctx.fillStyle = theme === 'night' ? 'rgba(180, 195, 210, 0.45)' : 'rgba(235, 240, 245, 0.65)';
+            ctx.beginPath();
+            ctx.arc(gx, gy, 1.1, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Bright steel-on-steel contact point on rail head
+            ctx.fillStyle = 'rgba(255, 250, 220, 0.75)';
+            ctx.fillRect(wx - 2, railY - 1.4, 4, 1.1);
+          }
+
+          // Cozy warm lighting inside individual glass panes only (normalized to 583x240 train panes)
+          const paneAlpha = theme === 'night' ? 0.56 : theme === 'sunset' ? 0.36 : 0.16;
+          ctx.fillStyle = `rgba(255, 224, 130, ${paneAlpha})`;
+          const winY = trainY + trainH * 0.454;
+          const winH = trainH * 0.162;
+          const trainPaneSpans: readonly [number, number][] = [
+            [0.036, 0.016], // rear driver cab window
+            [0.094, 0.019], // rear door slit
+            [0.156, 0.074], // window 1
+            [0.271, 0.051], // sliding door 1 glass
+            [0.370, 0.070], // middle window 2
+            [0.460, 0.081], // middle window 3
+            [0.559, 0.070], // middle window 4
+            [0.678, 0.051], // sliding door 2 glass
+            [0.772, 0.062], // window 5
+            [0.887, 0.019], // front door slit
+            [0.947, 0.014], // front cab window
+          ];
+          for (const [rx, rw] of trainPaneSpans) {
+            ctx.beginPath();
+            ctx.roundRect(state.trainX + trainW * rx, winY, trainW * rw, winH, 1.2);
+            ctx.fill();
+          }
+
+          if (theme === 'night' || theme === 'sunset') {
+            // Subtle ruby tail marker on rear cab
+            const lightY = trainY + trainH * 0.746;
+            const tailX = state.trainX + trainW * 0.050;
+            ctx.fillStyle = `rgba(255, 70, 70, ${theme === 'night' ? 0.85 : 0.55})`;
+            ctx.beginPath();
+            ctx.arc(tailX, lightY, 1.8, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Smooth tapered linear-gradient headlight beam from front lamp at right nose
+            const headX = state.trainX + trainW * 0.955;
+            const beamLen = 108;
+            const beamAlpha = theme === 'night' ? 0.34 : 0.18;
+            const coneGrad = ctx.createLinearGradient(headX, lightY, headX + beamLen, lightY);
+            coneGrad.addColorStop(0, `rgba(255, 242, 180, ${beamAlpha})`);
+            coneGrad.addColorStop(0.45, `rgba(255, 232, 152, ${beamAlpha * 0.42})`);
+            coneGrad.addColorStop(1, 'rgba(255, 232, 152, 0)');
+            ctx.fillStyle = coneGrad;
+            ctx.beginPath();
+            ctx.moveTo(headX, lightY - 2);
+            ctx.lineTo(headX + beamLen, lightY - 14);
+            ctx.lineTo(headX + beamLen, lightY + 18);
+            ctx.lineTo(headX, lightY + 2);
+            ctx.closePath();
+            ctx.fill();
+
+            // Crisp warm headlamp lens bulb & halo
+            ctx.fillStyle = 'rgba(255, 250, 224, 0.92)';
+            ctx.beginPath();
+            ctx.arc(headX, lightY, 2.1, 0, Math.PI * 2);
+            ctx.fill();
+            drawGlow(headX, lightY, 22, theme === 'night' ? 0.58 : 0.30);
+          }
+
+          // Crisp electric blue-white arc spark intermittently off the pantograph contact shoe
+          const sparkBucket = Math.floor(windTime * 7.5);
+          const sparkPhase = (windTime * 7.5) % 1;
+          const sparkRand = Math.abs(Math.sin(sparkBucket * 12.9898 + 4.1414) * 43758.5453) % 1;
+          const sparkChance = curWeather === 'rain' ? 0.28 : (theme === 'night' || theme === 'sunset') ? 0.17 : 0.09;
+          if (sparkRand < sparkChance && sparkPhase < 0.38) {
+            const sparkX = state.trainX + trainW * 0.249;
+            const sparkY = wireY;
+            const sparkFade = 1 - sparkPhase / 0.38;
+            const arcGrad = ctx.createRadialGradient(sparkX, sparkY, 0, sparkX, sparkY, 13 * sparkFade + 2);
+            arcGrad.addColorStop(0, `rgba(245, 252, 255, ${0.95 * sparkFade})`);
+            arcGrad.addColorStop(0.35, `rgba(120, 220, 255, ${0.75 * sparkFade})`);
+            arcGrad.addColorStop(1, 'rgba(80, 180, 255, 0)');
+            ctx.fillStyle = arcGrad;
+            ctx.beginPath();
+            ctx.arc(sparkX, sparkY, 14, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Two tiny forked electric arcs dancing on the wire
+            ctx.strokeStyle = `rgba(225, 248, 255, ${0.9 * sparkFade})`;
+            ctx.lineWidth = 1.2;
+            const jx = ((sparkBucket % 3) - 1) * 4;
+            ctx.beginPath();
+            ctx.moveTo(sparkX - 4, sparkY);
+            ctx.lineTo(sparkX + jx * 0.4, sparkY - 3);
+            ctx.lineTo(sparkX + 5 + jx, sparkY + 1);
+            ctx.moveTo(sparkX, sparkY);
+            ctx.lineTo(sparkX - 3 + jx * 0.5, sparkY + 4);
+            ctx.stroke();
+          }
           ctx.restore();
         }
 
@@ -2318,12 +3811,16 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
         }
       }
 
-      // Windmill or Cozy House in Countryside
-      if (theme === 'countryside') {
-        const millX = ((width * 0.35 - midScroll) % (width + 600) + width + 600) % (width + 600) - 100;
+      // Windmill or Cozy House in Countryside rural stages (Kamakura & Hokkaido)
+      if (theme === 'countryside' && (curStageId === 'kamakura' || curStageId === 'hokkaido')) {
+        const millSpan = width + 600;
+        const millRawX = width * 0.35 - midScroll;
+        const millX = ((millRawX % millSpan) + millSpan) % millSpan - 100;
         const millY = midHillY - 40;
         if (assets.landmarkWindmill) {
-          drawSprite(assets.landmarkWindmill, 4, 4, 0, 0, millX - 45, millY - 45, 90, 90);
+          const millIdx = -Math.floor(millRawX / millSpan);
+          const { col: millCol, row: millRow } = getSpriteGridCell(millIdx, 4, 16);
+          drawSprite(assets.landmarkWindmill, 4, 4, millCol, millRow, millX - 45, millY - 45, 90, 90);
         } else {
           // Tower
           ctx.fillStyle = '#FAF7F2';
@@ -2355,13 +3852,18 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
         }
       }
 
-      // Sakura trees for sakura theme
+      // Sakura trees for sakura theme (cycles across 15 curated cherry blossom trees on wrap)
       if (theme === 'sakura') {
         if (assets.landmarkSakuraTree) {
+          const treeSpan = width + 400;
           for (let i = 0; i < 4; i++) {
-            const treeX = ((i * 340 - midScroll) % (width + 400) + width + 400) % (width + 400) - 80;
+            const treeRawX = i * 340 - midScroll;
+            const treeX = ((treeRawX % treeSpan) + treeSpan) % treeSpan - 80;
             const treeY = midHillY - 60;
-            drawSprite(assets.landmarkSakuraTree, 4, 4, i % 4, 0, treeX - 45, treeY, 90, 90);
+            const wrapCycle = -Math.floor(treeRawX / treeSpan);
+            const cellIdx = ((i + wrapCycle * 4) % SAKURA_TREE_CELLS.length + SAKURA_TREE_CELLS.length) % SAKURA_TREE_CELLS.length;
+            const [treeCol, treeRow] = SAKURA_TREE_CELLS[cellIdx];
+            drawSprite(assets.landmarkSakuraTree, 4, 4, treeCol, treeRow, treeX - 45, treeY, 90, 90);
           }
         } else {
           const drawTree = (tx: number, ty: number) => {
@@ -2383,7 +3885,7 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       }
 
       // ------------------------------------------
-      // 6. ROAD / TRAIL WITH DYNAMIC INCLINE TILT
+      // 6. ROAD / TRAIL WITH DYNAMIC INCLINE TILT (Stage-Specific Surfaces & Roadside Trim)
       // ------------------------------------------
       // Road starts at roadBaseY on left, tilts up to (roadBaseY - slopeHeight) on right
       const roadBaseY = height * 0.84;
@@ -2391,52 +3893,48 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       const roadLeftY = roadBaseY + inclineRise * 0.35;
       const roadRightY = roadBaseY - inclineRise * 0.65;
 
-      // Road embankment & grass base
-      ctx.fillStyle = theme === 'night' 
-        ? '#132128' 
-        : theme === 'sunset' 
-        ? '#643828' 
-        : '#3D5A47';
-      ctx.beginPath();
-      ctx.moveTo(-20, roadLeftY - 6);
-      ctx.lineTo(width + 20, roadRightY - 6);
-      ctx.lineTo(width + 20, height + 20);
-      ctx.lineTo(-20, height + 20);
-      ctx.closePath();
-      ctx.fill();
-
-      // Paved Cozy Trail Surface (Warm stone / wooden deck)
-      ctx.fillStyle = theme === 'night' 
-        ? '#26343F' 
-        : theme === 'sunset' 
-        ? '#D89E7E' 
-        : '#EFE8DE'; // Japandi warm limestone path
-      ctx.beginPath();
-      ctx.moveTo(-20, roadLeftY);
-      ctx.lineTo(width + 20, roadRightY);
-      ctx.lineTo(width + 20, roadRightY + 45);
-      ctx.lineTo(-20, roadLeftY + 45);
-      ctx.closePath();
-      ctx.fill();
-
-      // Road edge wood railing / stones
-      ctx.strokeStyle = theme === 'night' ? '#3B4D5C' : '#D0C3B2';
-      ctx.lineWidth = 3;
-      ctx.beginPath();
-      ctx.moveTo(-20, roadLeftY);
-      ctx.lineTo(width + 20, roadRightY);
-      ctx.stroke();
-
-      // Road Path Markings (Moving dashed line)
-      ctx.strokeStyle = theme === 'night' ? 'rgba(255, 255, 255, 0.2)' : 'rgba(82, 121, 111, 0.25)';
-      ctx.lineWidth = 4;
-      ctx.setLineDash([20, 24]);
-      ctx.lineDashOffset = -groundScroll;
-      ctx.beginPath();
-      ctx.moveTo(-20, roadLeftY + 22);
-      ctx.lineTo(width + 20, roadRightY + 22);
-      ctx.stroke();
-      ctx.setLineDash([]); // Reset dash
+      if (isCrossfadingStage) {
+        drawStageRoadLayer(
+          state.prevStageId,
+          1,
+          width,
+          height,
+          roadLeftY,
+          roadRightY,
+          inclineAngle,
+          groundScroll,
+          windTime,
+          theme,
+          curWeather
+        );
+        drawStageRoadLayer(
+          state.activeStageId,
+          stageMix,
+          width,
+          height,
+          roadLeftY,
+          roadRightY,
+          inclineAngle,
+          groundScroll,
+          windTime,
+          theme,
+          curWeather
+        );
+      } else {
+        drawStageRoadLayer(
+          curStageId,
+          1,
+          width,
+          height,
+          roadLeftY,
+          roadRightY,
+          inclineAngle,
+          groundScroll,
+          windTime,
+          theme,
+          curWeather
+        );
+      }
 
       // Phase 2: Animated Water Puddle Ripples on Road (in Rain Weather - Zero GC Object Pool)
       if (curWeather === 'rain') {
@@ -2526,27 +4024,41 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
         }
       }
 
-      // Cozy Roadside Cafe Kiosk (at 500m, 1500m, 2500m...)
+      // Cozy Roadside Cafe Kiosk (every 1 km from 500m — unlocks all 16 unique shop designs)
       if (assets.landmarkCafe) {
-        const cafeDist = Math.floor(currentDistanceMeters / 1000) * 1000 + 500;
-        const cafeRel = cafeDist - currentDistanceMeters;
-        const cafeX = width * 0.45 + cafeRel * 1.5;
-        if (cafeX >= -100 && cafeX <= width + 100) {
-          const t = (cafeX - (-20)) / (width + 40);
-          const cafeY = roadLeftY + (roadRightY - roadLeftY) * t;
-          drawSprite(assets.landmarkCafe, 4, 4, 0, 0, cafeX - 45, cafeY - 82, 90, 90);
+        const baseCafeSlot = Math.floor(currentDistanceMeters / 1000);
+        for (let slot = baseCafeSlot - 1; slot <= baseCafeSlot + 1; slot++) {
+          const cafeDist = slot * 1000 + 500;
+          if (cafeDist < 500) continue;
+          const cafeRel = cafeDist - currentDistanceMeters;
+          const cafeX = width * 0.45 + cafeRel * 1.5;
+          if (cafeX >= -100 && cafeX <= width + 100) {
+            const t = (cafeX - (-20)) / (width + 40);
+            const cafeY = roadLeftY + (roadRightY - roadLeftY) * t;
+            if (theme === 'night' || theme === 'sunset') {
+              const lanternFlicker = 0.94 + 0.06 * Math.sin(windTime * 4 + slot);
+              drawGlow(cafeX, cafeY - 40, 52, (theme === 'night' ? 0.45 : 0.24) * lanternFlicker);
+            }
+            const { col, row } = getSpriteGridCell(slot, 4, 16);
+            drawSprite(assets.landmarkCafe, 4, 4, col, row, cafeX - 45, cafeY - 82, 90, 90);
+          }
         }
       }
 
-      // Traditional Red Torii Gate (at 1000m, 3000m...)
+      // Traditional Red Torii Gate (every 2 km from 1000m — unlocks all 16 gate designs)
       if (assets.landmarkTorii && theme === 'sakura') {
-        const toriiDist = Math.floor(currentDistanceMeters / 2000) * 2000 + 1000;
-        const toriiRel = toriiDist - currentDistanceMeters;
-        const toriiX = width * 0.45 + toriiRel * 1.5;
-        if (toriiX >= -100 && toriiX <= width + 100) {
-          const t = (toriiX - (-20)) / (width + 40);
-          const toriiY = roadLeftY + (roadRightY - roadLeftY) * t;
-          drawSprite(assets.landmarkTorii, 4, 4, 0, 0, toriiX - 45, toriiY - 90, 90, 90);
+        const baseToriiSlot = Math.floor(currentDistanceMeters / 2000);
+        for (let slot = baseToriiSlot - 1; slot <= baseToriiSlot + 1; slot++) {
+          const toriiDist = slot * 2000 + 1000;
+          if (toriiDist < 1000) continue;
+          const toriiRel = toriiDist - currentDistanceMeters;
+          const toriiX = width * 0.45 + toriiRel * 1.5;
+          if (toriiX >= -100 && toriiX <= width + 100) {
+            const t = (toriiX - (-20)) / (width + 40);
+            const toriiY = roadLeftY + (roadRightY - roadLeftY) * t;
+            const { col, row } = getSpriteGridCell(slot, 4, 16);
+            drawSprite(assets.landmarkTorii, 4, 4, col, row, toriiX - 45, toriiY - 90, 90, 90);
+          }
         }
       }
 
@@ -2559,11 +4071,16 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
           const t = (gateX - (-20)) / (width + 40);
           const gateY = roadLeftY + (roadRightY - roadLeftY) * t;
           const gateSize = 92;
+          if (theme === 'night' || theme === 'sunset') {
+            const lanternAlpha = (theme === 'night' ? 0.44 : 0.24) * (0.92 + 0.08 * Math.sin(windTime * 5.2));
+            drawGlow(gateX - gateSize * 0.085, gateY - gateSize * 0.64, 28, lanternAlpha);
+            drawGlow(gateX + gateSize * 0.18, gateY - gateSize * 0.62, 36, lanternAlpha);
+          }
           ctx.drawImage(assets.landmarkKyotoGate, gateX - gateSize / 2, gateY - gateSize + 4, gateSize, gateSize);
         }
       }
 
-      // Stage 3 (Hokkaido): Rustic Dairy Barn & Windmill (at 5400m, 6200m, 7000m...)
+      // Stage 3 (Hokkaido): Rustic Dairy Barn & Spinning Windmill (at 5400m, 6200m, 7000m...)
       if (assets.landmarkHokkaidoBarn && curStageId === 'hokkaido') {
         const barnDist = Math.floor(currentDistanceMeters / 800) * 800 + 400;
         const barnRel = barnDist - currentDistanceMeters;
@@ -2571,8 +4088,45 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
         if (barnX >= -120 && barnX <= width + 120) {
           const t = (barnX - (-20)) / (width + 40);
           const barnY = roadLeftY + (roadRightY - roadLeftY) * t;
-          const barnSize = 96;
-          ctx.drawImage(assets.landmarkHokkaidoBarn, barnX - barnSize / 2, barnY - barnSize + 6, barnSize, barnSize);
+          const barnSize = 104;
+          const barnLeft = barnX - barnSize / 2;
+          const barnTop = barnY - barnSize + 8;
+
+          // Cell (0,0): Clean barn structure
+          drawSprite(assets.landmarkHokkaidoBarn, 2, 1, 0, 0, barnLeft, barnTop, barnSize, barnSize);
+
+          // Warm amber farmhouse windows & open doorway glow at dusk/night
+          if (theme === 'night' || theme === 'sunset') {
+            const winPulse = 0.92 + 0.08 * Math.sin(windTime * 3.1 + barnDist);
+            const winAlpha = (theme === 'night' ? 0.62 : 0.34) * winPulse;
+            ctx.save();
+            ctx.fillStyle = `rgba(255, 206, 108, ${winAlpha})`;
+            const barnWindows: readonly [number, number, number, number][] = [
+              [0.313, 0.453, 0.058, 0.059], // loft hay window
+              [0.203, 0.668, 0.047, 0.047], // left flower window
+              [0.324, 0.660, 0.059, 0.176], // open barn doorway
+              [0.578, 0.668, 0.043, 0.047], // right flower window
+              [0.707, 0.371, 0.039, 0.043], // windmill tower lookout
+            ];
+            for (const [rx, ry, rw, rh] of barnWindows) {
+              ctx.beginPath();
+              ctx.roundRect(barnLeft + barnSize * rx, barnTop + barnSize * ry, barnSize * rw, barnSize * rh, 1.5);
+              ctx.fill();
+            }
+            ctx.restore();
+            drawGlow(barnLeft + barnSize * 0.35, barnTop + barnSize * 0.74, 42, (theme === 'night' ? 0.38 : 0.2) * winPulse);
+            drawGlow(barnLeft + barnSize * 0.34, barnTop + barnSize * 0.48, 22, (theme === 'night' ? 0.28 : 0.14) * winPulse);
+          }
+
+          // Cell (1,0): Smooth 60fps spinning windmill blades pivoted around exact tower hub (181, 70)
+          const hubX = barnLeft + barnSize * (181 / 256);
+          const hubY = barnTop + barnSize * (70 / 256);
+          const rotorAngle = windTime * 1.15 + currentDistanceMeters * 0.02 + Math.sin(windTime * 0.45) * 0.25;
+          ctx.save();
+          ctx.translate(hubX, hubY);
+          ctx.rotate(rotorAngle);
+          drawSprite(assets.landmarkHokkaidoBarn, 2, 1, 1, 0, -barnSize / 2, -barnSize / 2, barnSize, barnSize);
+          ctx.restore();
         }
       }
 
@@ -2585,6 +4139,20 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
           const t = (yataiX - (-20)) / (width + 40);
           const yataiY = roadLeftY + (roadRightY - roadLeftY) * t;
           const yataiSize = 98;
+          if (theme === 'night' || theme === 'sunset') {
+            const yataiAlpha = (theme === 'night' ? 0.56 : 0.28) * (0.93 + 0.07 * Math.sin(windTime * 4.5));
+            // Warm glowing ramen red paper chochin lantern + cool retro vending showcase light
+            drawGlow(yataiX + 4, yataiY - 52, 48, yataiAlpha);
+            ctx.save();
+            const vGrad = ctx.createRadialGradient(yataiX + 26, yataiY - 38, 3, yataiX + 26, yataiY - 38, 34);
+            vGrad.addColorStop(0, `rgba(170, 236, 255, ${theme === 'night' ? 0.34 : 0.16})`);
+            vGrad.addColorStop(1, 'rgba(130, 215, 255, 0)');
+            ctx.fillStyle = vGrad;
+            ctx.beginPath();
+            ctx.arc(yataiX + 26, yataiY - 38, 34, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+          }
           ctx.drawImage(assets.landmarkTokyoYatai, yataiX - yataiSize / 2, yataiY - yataiSize + 6, yataiSize, yataiSize);
 
           // Warm aroma steam rising from ramen pot
@@ -2606,79 +4174,53 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
 
       // Fixed screen horizontal position (runner runs in place like a treadmill!)
       const runnerX = width * 0.40;
+      let nearbyPetTarget: NearbyPetEncounter | null = null;
 
       // ==========================================
       // PHASE 2: ROADSIDE RANDOM ENCOUNTERS (Guests Along the Path)
       // ==========================================
-      // A. Nara Bowing Sika Deer (Every 1000m at +700m offset: 700m, 1700m, 2700m...)
-      if (assets.encounterDeer) {
-        const deerDist = Math.floor(currentDistanceMeters / 1000) * 1000 + 700;
-        const deerRel = deerDist - currentDistanceMeters;
-        const deerX = width * 0.45 + deerRel * 1.5;
-        if (deerX >= -120 && deerX <= width + 120) {
-          const t = (deerX - (-20)) / (width + 40);
-          const roadY = roadLeftY + (roadRightY - roadLeftY) * t;
-          const deerW = 75;
-          const deerH = 86;
-          const deerBaseY = roadY - 4; // Stands on grass verge
+      // A. Nara Bowing Sika Deer (Stage 1: Kamakura at 700m, 1700m)
+      nearbyPetTarget = renderAnimalEncounter(
+        {
+          stageId: 'kamakura',
+          image: assets.encounterDeer,
+          distOffset: 700,
+          boundsMargin: 120,
+          petPrefix: 'deer',
+          petKind: 'deer',
+          encounterRef: encounteredDeerRef,
+          w: 86,
+          h: 86,
+          yOffset: -3, // Hooves grounded cleanly on grass verge
+          shadowRx: 22,
+          shadowRy: 6,
+          shadowColor: 'rgba(30, 45, 30, 0.22)',
+          bubbleW: 92,
+          bubbleBorder: '#D4AF37',
+          bubbleTextColor: '#443830',
+          bubbleText: '🦌 ยินดีต้อนรับ!',
+        },
+        curStageId,
+        currentDistanceMeters,
+        width,
+        roadLeftY,
+        roadRightY,
+        inclineAngle,
+        windTime,
+        runnerX,
+        nearbyPetTarget
+      );
 
-          const distToRunner = Math.abs(deerX - runnerX);
-          const isNear = distToRunner < 120;
-          if (isNear) {
-            encounteredDeerRef.current = true;
-            triggerOmiyageDrop('deer_' + deerDist, 'kamakura');
-          }
-
-          const bowAngle = isNear ? Math.sin(windTime * 5) * 0.10 : 0;
-          const bowY = isNear ? Math.abs(Math.sin(windTime * 5)) * 4 : 0;
-
-          ctx.save();
-          ctx.translate(deerX, deerBaseY);
-          ctx.rotate(-inclineAngle);
-
-          // Soft drop shadow
-          ctx.fillStyle = 'rgba(30, 45, 30, 0.22)';
-          ctx.beginPath();
-          ctx.ellipse(0, 2, 22, 6, 0, 0, Math.PI * 2);
-          ctx.fill();
-
-          // Deer sprite
-          ctx.translate(0, -bowY);
-          ctx.rotate(bowAngle);
-          ctx.drawImage(assets.encounterDeer, -deerW / 2, -deerH, deerW, deerH);
-
-          // Speech bubble when runner is near
-          if (isNear && deerX > 60 && deerX < width - 60) {
-            ctx.save();
-            const bubbleY = -deerH - 24;
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
-            ctx.strokeStyle = '#D4AF37';
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.roundRect(-46, bubbleY, 92, 22, 8);
-            ctx.fill();
-            ctx.stroke();
-
-            ctx.fillStyle = '#443830';
-            ctx.font = 'bold 10px ui-sans-serif, system-ui, sans-serif';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText('🦌 ยินดีต้อนรับ!', 0, bubbleY + 11);
-            ctx.restore();
-          }
-          ctx.restore();
-        }
-      }
-
-      // B. Lucky Shrine Stone Lantern with Calico Cat (Every 1000m at +300m offset: 300m, 1300m, 2300m...)
-      if (assets.encounterLantern) {
+      // B. Lucky Shrine Stone Lantern with Calico Cat (Stage 1: Kamakura at 300m, 1300m, 2300m)
+      if (assets.encounterLantern && curStageId === 'kamakura') {
         const lanternDist = Math.floor(currentDistanceMeters / 1000) * 1000 + 300;
         const lanternRel = lanternDist - currentDistanceMeters;
         const lanternX = width * 0.45 + lanternRel * 1.5;
         if (lanternX >= -80 && lanternX <= width + 80) {
+          nearbyPetTarget = pickCloserPetEncounter(nearbyPetTarget, `lantern_${lanternDist}`, 'lantern', lanternX, runnerX);
           const t = (lanternX - (-20)) / (width + 40);
           const roadY = roadLeftY + (roadRightY - roadLeftY) * t;
-          const lanternW = 50;
+          const lanternW = 56;
           const lanternH = 105;
 
           const distToRunner = Math.abs(lanternX - runnerX);
@@ -2695,13 +4237,52 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
           // Soft drop shadow
           ctx.fillStyle = 'rgba(30, 40, 30, 0.24)';
           ctx.beginPath();
-          ctx.ellipse(0, 2, 20, 5, 0, 0, Math.PI * 2);
+          ctx.ellipse(0, 2, 21, 5.5, 0, 0, Math.PI * 2);
           ctx.fill();
 
-          ctx.drawImage(assets.encounterLantern, -lanternW / 2, -lanternH, lanternW, lanternH);
+          // 4x2 Calico Cat + Mossy Stone Lantern animation:
+          // Row 0 = Calm nap/ear twitch/sleepy peek; Row 1 = Maneki-neko lucky paw wave & happy ^ ^ smile
+          const lanternRow = isNear ? 1 : 0;
+          const lanternPattern = isNear ? [0, 1, 2, 1, 2, 3, 2, 1] : [0, 0, 1, 0, 2, 0, 3, 0];
+          const lanternHz = isNear ? 6.0 : 2.2;
+          const lanternCol = lanternPattern[Math.floor((windTime * lanternHz) % lanternPattern.length)];
+          drawSprite(assets.encounterLantern, 4, 2, lanternCol, lanternRow, -lanternW / 2, -lanternH, lanternW, lanternH);
 
-          // Floating lucky cheer bubble
+          if (theme === 'night' || theme === 'sunset') {
+            const flicker = 0.88 + 0.12 * Math.sin(windTime * 6.8 + lanternDist) * Math.cos(windTime * 2.3);
+            const slitAlpha = (theme === 'night' ? 0.56 : 0.28) * flicker;
+            const slitTop = -lanternH * 0.662;
+            const slitH = lanternH * 0.082;
+
+            // Warm candlelight filling both shoji paper chamber slits inside the lantern
+            ctx.fillStyle = `rgba(255, 205, 96, ${slitAlpha})`;
+            ctx.beginPath();
+            ctx.roundRect(-lanternW * 0.16, slitTop, lanternW * 0.08, slitH, 1.5);
+            ctx.roundRect(lanternW * 0.06, slitTop, lanternW * 0.075, slitH, 1.5);
+            ctx.fill();
+
+            // Subtle dancing candle core inside shoji slits
+            const flameSway = Math.sin(windTime * 9.5 + lanternDist) * 0.9;
+            ctx.fillStyle = `rgba(255, 245, 196, ${Math.min(1, slitAlpha + 0.25)})`;
+            ctx.beginPath();
+            ctx.ellipse(-lanternW * 0.12 + flameSway * 0.4, slitTop + slitH * 0.56, 1.4, 2.6, 0, 0, Math.PI * 2);
+            ctx.ellipse(lanternW * 0.095 + flameSway * 0.4, slitTop + slitH * 0.56, 1.3, 2.4, 0, 0, Math.PI * 2);
+            ctx.fill();
+
+            drawGlow(0, -lanternH * 0.62, 52, (theme === 'night' ? 0.62 : 0.3) * flicker);
+          }
+
+          // Floating lucky cheer bubble + rising sparkles near waving paw
           if (isNear && lanternX > 50 && lanternX < width - 50) {
+            ctx.save();
+            const sparkFloat = (windTime * 1.4) % 1;
+            ctx.globalAlpha = Math.sin(sparkFloat * Math.PI) * 0.9;
+            ctx.fillStyle = '#FFE082';
+            ctx.font = 'bold 11px ui-sans-serif, system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.fillText(Math.floor(windTime * 2) % 2 === 0 ? '✨' : '♪', -lanternW * 0.28, -lanternH * 0.88 - sparkFloat * 14);
+            ctx.restore();
+
             ctx.save();
             const bubbleY = -lanternH - 24;
             ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
@@ -2723,8 +4304,8 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
         }
       }
 
-      // C. Japanese Nodategasa Tea Bench (Every 1000m at +900m offset: 900m, 1900m, 2900m...)
-      if (assets.encounterUmbrella) {
+      // C. Japanese Nodategasa Tea Bench (Every 1000m at +900m offset, excluding urban Tokyo)
+      if (assets.encounterUmbrella && curStageId !== 'tokyo') {
         const umbrellaDist = Math.floor(currentDistanceMeters / 1000) * 1000 + 900;
         const umbrellaRel = umbrellaDist - currentDistanceMeters;
         const umbrellaX = width * 0.45 + umbrellaRel * 1.5;
@@ -2746,15 +4327,15 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
 
           ctx.drawImage(assets.encounterUmbrella, -umbrellaW / 2, -umbrellaH, umbrellaW, umbrellaH);
 
-          // Animated Rising Matcha Green Tea Steam from cup
+          // Animated Rising Matcha Green Tea Steam from cup on bench (centered at +20px)
           const steamPhase = windTime * 2.5;
           ctx.lineWidth = 1.2;
           ctx.lineCap = 'round';
           for (let s = 0; s < 3; s++) {
             const steamProgress = ((steamPhase + s * 0.8) % 2.5) / 2.5;
-            const sY = -umbrellaH * 0.38 - steamProgress * 16;
-            const sX = 8 + Math.sin(steamProgress * Math.PI * 2) * 3;
-            const sAlpha = Math.sin(steamProgress * Math.PI) * 0.55;
+            const sY = -umbrellaH * 0.34 - steamProgress * 15;
+            const sX = 20 + Math.sin(steamProgress * Math.PI * 2 + s) * 2.5;
+            const sAlpha = Math.sin(steamProgress * Math.PI) * 0.58;
             ctx.strokeStyle = `rgba(255, 255, 255, ${sAlpha})`;
             ctx.beginPath();
             ctx.moveTo(sX, sY);
@@ -2765,167 +4346,104 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
         }
       }
 
-      // D. Stage 2 Encounter: Cheerful Guardian Tanuki Spirit (Kyoto Arashiyama at 2650m, 3650m, 4650m...)
-      if (assets.encounterTanuki && curStageId === 'kyoto') {
-        const tanukiDist = Math.floor(currentDistanceMeters / 1000) * 1000 + 650;
-        const tanukiRel = tanukiDist - currentDistanceMeters;
-        const tanukiX = width * 0.45 + tanukiRel * 1.5;
-        if (tanukiX >= -100 && tanukiX <= width + 100) {
-          const t = (tanukiX - (-20)) / (width + 40);
-          const roadY = roadLeftY + (roadRightY - roadLeftY) * t;
-          const tanukiW = 75;
-          const tanukiH = 75;
-          const distToRunner = Math.abs(tanukiX - runnerX);
-          const isNear = distToRunner < 120;
-          if (isNear) {
-            encounteredTanukiRef.current = true;
-            triggerOmiyageDrop('tanuki_' + tanukiDist, 'kyoto');
-          }
-
-          const tanukiHop = isNear ? Math.abs(Math.sin(windTime * 6)) * 6 : 0;
-          const tanukiWave = isNear ? Math.sin(windTime * 8) * 0.12 : 0;
-
-          ctx.save();
-          ctx.translate(tanukiX, roadY);
-          ctx.rotate(-inclineAngle);
-
-          // Drop shadow
-          ctx.fillStyle = 'rgba(30, 35, 25, 0.22)';
-          ctx.beginPath();
-          ctx.ellipse(0, 2, 22, 5, 0, 0, Math.PI * 2);
-          ctx.fill();
-
-          ctx.translate(0, -tanukiHop);
-          ctx.rotate(tanukiWave);
-          ctx.drawImage(assets.encounterTanuki, -tanukiW / 2, -tanukiH, tanukiW, tanukiH);
-
-          if (isNear && tanukiX > 60 && tanukiX < width - 60) {
-            ctx.save();
-            const bubbleY = -tanukiH - 24;
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
-            ctx.strokeStyle = '#B85737';
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.roundRect(-48, bubbleY, 96, 22, 8);
-            ctx.fill();
-            ctx.stroke();
-
-            ctx.fillStyle = '#6E2C17';
-            ctx.font = 'bold 10px ui-sans-serif, system-ui, sans-serif';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText('🍃 โชคดีมีชัย!', 0, bubbleY + 11);
-            ctx.restore();
-          }
-          ctx.restore();
-        }
+      // D-F. Stage 2-4 Animated Encounters: Kyoto Tanuki, Hokkaido Dairy Calf, Neo-Tokyo Mailbox Cat
+      const stageAnimalEncounters: AnimalEncounterConfig[] = [
+        {
+          stageId: 'kyoto',
+          image: assets.encounterTanuki,
+          distOffset: 650,
+          boundsMargin: 100,
+          petPrefix: 'tanuki',
+          petKind: 'tanuki',
+          encounterRef: encounteredTanukiRef,
+          w: 78,
+          h: 78,
+          yOffset: 1,
+          shadowRx: 22,
+          shadowRy: 5,
+          shadowColor: 'rgba(30, 35, 25, 0.22)',
+          bubbleW: 96,
+          bubbleBorder: '#B85737',
+          bubbleTextColor: '#6E2C17',
+          bubbleText: '🍃 โชคดีมีชัย!',
+        },
+        {
+          stageId: 'hokkaido',
+          image: assets.encounterHokkaidoCow,
+          distOffset: 500,
+          boundsMargin: 110,
+          petPrefix: 'cow',
+          petKind: 'cow',
+          encounterRef: encounteredCowRef,
+          w: 84,
+          h: 84,
+          yOffset: 1,
+          shadowRx: 26,
+          shadowRy: 6,
+          shadowColor: 'rgba(30, 40, 30, 0.22)',
+          bubbleW: 92,
+          bubbleBorder: '#6E5296',
+          bubbleTextColor: '#3E2A5C',
+          bubbleText: '🐮 สู้ๆ มอ~!',
+        },
+        {
+          stageId: 'tokyo',
+          image: assets.encounterTokyoCat,
+          distOffset: 600,
+          boundsMargin: 100,
+          petPrefix: 'cat',
+          petKind: 'tokyoCat',
+          encounterRef: encounteredMailboxCatRef,
+          w: 84,
+          h: 84,
+          yOffset: 1,
+          shadowRx: 24,
+          shadowRy: 5,
+          shadowColor: 'rgba(20, 15, 30, 0.25)',
+          bubbleW: 96,
+          bubbleBorder: '#D97706',
+          bubbleTextColor: '#78350F',
+          bubbleText: '🐈‍⬛ แชมเปี้ยน!',
+        },
+      ];
+      for (const cfg of stageAnimalEncounters) {
+        nearbyPetTarget = renderAnimalEncounter(
+          cfg,
+          curStageId,
+          currentDistanceMeters,
+          width,
+          roadLeftY,
+          roadRightY,
+          inclineAngle,
+          windTime,
+          runnerX,
+          nearbyPetTarget
+        );
       }
 
-      // E. Stage 3 Encounter: Hokkaido Dairy Calf with Daisy (Hokkaido Biei at 5500m, 6500m, 7500m...)
-      if (assets.encounterHokkaidoCow && curStageId === 'hokkaido') {
-        const cowDist = Math.floor(currentDistanceMeters / 1000) * 1000 + 500;
-        const cowRel = cowDist - currentDistanceMeters;
-        const cowX = width * 0.45 + cowRel * 1.5;
-        if (cowX >= -110 && cowX <= width + 110) {
-          const t = (cowX - (-20)) / (width + 40);
-          const roadY = roadLeftY + (roadRightY - roadLeftY) * t;
-          const cowW = 82;
-          const cowH = 82;
-          const distToRunner = Math.abs(cowX - runnerX);
-          const isNear = distToRunner < 120;
-          if (isNear) {
-            encounteredCowRef.current = true;
-            triggerOmiyageDrop('cow_' + cowDist, 'hokkaido');
+      // Phase 14: Roadside Marathon Aid Stations & Nobori Checkpoint Flags
+      let nearbyAidCheckpoint: ScenicCheckpoint | null = null;
+      for (const cp of SCENIC_CHECKPOINTS) {
+        const relDist = cp.distanceMeters - currentDistanceMeters;
+        const cpX = width * 0.45 + relDist * 1.5;
+        if (cpX >= -140 && cpX <= width + 140) {
+          const t = (cpX - (-20)) / (width + 40);
+          const cpRoadY = roadLeftY + (roadRightY - roadLeftY) * t;
+          const isNearBooth = Math.abs(cpX - runnerX) < 82;
+          drawCheckpointAidStationOnRoad(
+            ctx,
+            cp,
+            cpX,
+            cpRoadY,
+            inclineAngle,
+            windTime,
+            theme,
+            isNearBooth,
+            drawGlow
+          );
+          if (relDist <= 15 && relDist >= -42) {
+            nearbyAidCheckpoint = cp;
           }
-
-          const cowBob = Math.sin(windTime * 3) * 2;
-
-          ctx.save();
-          ctx.translate(cowX, roadY);
-          ctx.rotate(-inclineAngle);
-
-          // Drop shadow
-          ctx.fillStyle = 'rgba(30, 40, 30, 0.22)';
-          ctx.beginPath();
-          ctx.ellipse(0, 2, 26, 6, 0, 0, Math.PI * 2);
-          ctx.fill();
-
-          ctx.translate(0, cowBob);
-          ctx.drawImage(assets.encounterHokkaidoCow, -cowW / 2, -cowH, cowW, cowH);
-
-          if (isNear && cowX > 60 && cowX < width - 60) {
-            ctx.save();
-            const bubbleY = -cowH - 24;
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
-            ctx.strokeStyle = '#6E5296';
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.roundRect(-46, bubbleY, 92, 22, 8);
-            ctx.fill();
-            ctx.stroke();
-
-            ctx.fillStyle = '#3E2A5C';
-            ctx.font = 'bold 10px ui-sans-serif, system-ui, sans-serif';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText('🐮 สู้ๆ มอ~!', 0, bubbleY + 11);
-            ctx.restore();
-          }
-          ctx.restore();
-        }
-      }
-
-      // F. Stage 4 Encounter: Mailbox Cheering Black Cat (Neo-Tokyo Twilight at 7600m, 8600m, 9600m...)
-      if (assets.encounterTokyoCat && curStageId === 'tokyo') {
-        const catDist = Math.floor(currentDistanceMeters / 1000) * 1000 + 600;
-        const catRel = catDist - currentDistanceMeters;
-        const catX = width * 0.45 + catRel * 1.5;
-        if (catX >= -100 && catX <= width + 100) {
-          const t = (catX - (-20)) / (width + 40);
-          const roadY = roadLeftY + (roadRightY - roadLeftY) * t;
-          const catW = 76;
-          const catH = 80;
-          const distToRunner = Math.abs(catX - runnerX);
-          const isNear = distToRunner < 120;
-          if (isNear) {
-            encounteredMailboxCatRef.current = true;
-            triggerOmiyageDrop('cat_' + catDist, 'tokyo');
-          }
-
-          const catPawWave = isNear ? Math.sin(windTime * 7) * 0.15 : 0;
-
-          ctx.save();
-          ctx.translate(catX, roadY);
-          ctx.rotate(-inclineAngle);
-
-          // Drop shadow
-          ctx.fillStyle = 'rgba(20, 15, 30, 0.25)';
-          ctx.beginPath();
-          ctx.ellipse(0, 2, 24, 5, 0, 0, Math.PI * 2);
-          ctx.fill();
-
-          ctx.rotate(catPawWave);
-          ctx.drawImage(assets.encounterTokyoCat, -catW / 2, -catH, catW, catH);
-
-          if (isNear && catX > 60 && catX < width - 60) {
-            ctx.save();
-            const bubbleY = -catH - 24;
-            ctx.fillStyle = 'rgba(255, 255, 255, 0.95)';
-            ctx.strokeStyle = '#D97706';
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.roundRect(-48, bubbleY, 96, 22, 8);
-            ctx.fill();
-            ctx.stroke();
-
-            ctx.fillStyle = '#78350F';
-            ctx.font = 'bold 10px ui-sans-serif, system-ui, sans-serif';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText('🐈‍⬛ แชมเปี้ยน!', 0, bubbleY + 11);
-            ctx.restore();
-          }
-          ctx.restore();
         }
       }
 
@@ -2935,10 +4453,22 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       // Interpolate runner's foot level on the inclined road
       const runnerRoadY = roadLeftY + (roadRightY - roadLeftY) * ((runnerX - (-20)) / (width + 40));
 
-      // Calculate vertical bounce & forward lean
-      const bounceHeight = isMoving ? Math.min(10, 4 + speed * 0.7) : 0;
-      const verticalBounce = isMoving ? Math.abs(Math.sin(cadencePhase)) * bounceHeight : Math.sin(windTime * 2) * 1.5;
-      const forwardLean = isMoving ? Math.min(0.24, 0.05 + speed * 0.015) : 0;
+      const movementState = getRunnerMovementState(speed);
+      const isWalking = movementState === 'walk';
+      const runnerGender = runnerGenderRef.current;
+
+      // Calculate vertical bounce & forward lean scaled to gait (walk vs sprint)
+      const bounceHeight = isMoving
+        ? isWalking
+          ? Math.min(3.5, 1.2 + speed * 0.4)
+          : Math.min(10, 4 + speed * 0.7)
+        : 0;
+      const verticalBounce = isMoving ? Math.abs(Math.sin(cadencePhase)) * bounceHeight : 0;
+      const forwardLean = isMoving
+        ? isWalking
+          ? Math.min(0.06, speed * 0.012)
+          : Math.min(0.24, 0.05 + speed * 0.015)
+        : 0;
 
       // Draw Soft Drop Shadow under runner on the road
       ctx.save();
@@ -2955,20 +4485,26 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       const trekLean = isTrekking ? 0.12 : 0;
 
       // ==========================================
-      // DRAW RUNNER (Pixel Art Sprite from PixelLab or Vector Fallback)
+      // DRAW RUNNER (Gender & Gait-aware Pixel Art Sprite or Vector Fallback)
       // ==========================================
       const runnerSpriteW = 86;
       const runnerSpriteH = 86;
       // In 64x64 cell, feet rest at y=60 (60/64). Offset dy grounds feet exactly on road!
       const runnerGroundDy = -runnerSpriteH * (60 / 64);
+      const { sprite: activeRunnerSprite, col: activeRunnerCol } = resolveRunnerSpriteFrame(
+        assets,
+        runnerGender,
+        movementState,
+        cadencePhase,
+        windTime
+      );
 
-      if (isMoving && assets.runnerRun) {
+      if (activeRunnerSprite) {
         ctx.save();
         ctx.translate(runnerX, runnerRoadY - verticalBounce);
         ctx.rotate(-inclineAngle + forwardLean + trekLean);
-        // Row 0 has 4 running frames, synced to treadmill cadence
-        const runFrame = Math.floor(cadencePhase / (Math.PI / 2)) % 4;
-        drawSprite(assets.runnerRun, 4, 4, runFrame, 0, -runnerSpriteW / 2, runnerGroundDy, runnerSpriteW, runnerSpriteH);
+        // Row 0 contains 4 frames aligned at bottomY=60 across Idle/Walk/Run
+        drawSprite(activeRunnerSprite, 4, 4, activeRunnerCol, 0, -runnerSpriteW / 2, runnerGroundDy, runnerSpriteW, runnerSpriteH);
 
         // If in Incline Trekking mode, render trail daypack and trekking pole
         if (isTrekking) {
@@ -3035,14 +4571,6 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
           ctx.fillText('🥾 เดินไต่เขา (Incline Trek)', 0, -8);
           ctx.restore();
         }
-      } else if (!isMoving && assets.runnerIdle) {
-        ctx.save();
-        ctx.translate(runnerX, runnerRoadY - verticalBounce);
-        ctx.rotate(-inclineAngle);
-        // Fixed calm standing pose (col 0) instead of cycling through multiple avatar variants
-        const idleFrame = 0;
-        drawSprite(assets.runnerIdle, 4, 4, idleFrame, 0, -runnerSpriteW / 2, runnerGroundDy, runnerSpriteW, runnerSpriteH);
-        ctx.restore();
       } else {
         // Procedural vector runner fallback
         ctx.save();
@@ -3129,24 +4657,26 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
         ctx.arc(4, -75, 1.8, 0, Math.PI * 2);
         ctx.fill();
 
-        // Hair & Ponytail
+        // Hair & Ponytail (skip ponytail for male fallback profile)
         ctx.fillStyle = hairColor;
         ctx.beginPath();
         ctx.arc(0, -77, 12, Math.PI * 0.8, Math.PI * 2.2);
         ctx.fill();
 
-        const hairBounce = isMoving ? Math.sin(cadencePhase - 0.7) * 0.35 : Math.sin(windTime * 3) * 0.1;
-        ctx.save();
-        ctx.translate(-10, -78);
-        ctx.rotate(-0.4 + hairBounce);
-        ctx.beginPath();
-        ctx.ellipse(-10, 4, 14, 5, -0.3, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.fillStyle = '#C46849';
-        ctx.beginPath();
-        ctx.arc(0, 0, 3, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.restore();
+        if (runnerGender !== 'male') {
+          const hairBounce = isMoving ? Math.sin(cadencePhase - 0.7) * 0.35 : Math.sin(windTime * 3) * 0.1;
+          ctx.save();
+          ctx.translate(-10, -78);
+          ctx.rotate(-0.4 + hairBounce);
+          ctx.beginPath();
+          ctx.ellipse(-10, 4, 14, 5, -0.3, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = '#C46849';
+          ctx.beginPath();
+          ctx.arc(0, 0, 3, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
 
         // Near Arm
         ctx.save();
@@ -3168,10 +4698,51 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       // ==========================================
       // DRAW COMPANION ANIMAL (Shiba / Cat / Bunny)
       // ==========================================
+      if (state.lastCompanion !== companion) {
+        state.lastCompanion = companion;
+        state.petBubbleTimer = 0;
+        state.petBubbleText = null;
+        state.lastGreetedEncounterKey = null;
+      }
+
       if (companion !== 'none') {
-        const petOffsetX = -44; // Runs slightly behind runner
+        const activeGreeting = !isCelebrating ? nearbyPetTarget : null;
+        const targetPetOffsetX = activeGreeting
+          ? Math.max(12, Math.min(34, (activeGreeting.x - runnerX) * 0.42))
+          : isMoving
+            ? -44 + Math.sin(windTime * 1.4) * 2.5
+            : -36;
+
+        // Smoothly dart ahead to greet roadside guests or ease into heel/sit distance
+        const offsetLerp = 1 - Math.exp(-Math.max(0, dt) * (activeGreeting ? 4.5 : 3.2));
+        state.petOffsetX += (targetPetOffsetX - state.petOffsetX) * offsetLerp;
+        const petOffsetX = state.petOffsetX;
+
+        if (activeGreeting && state.lastGreetedEncounterKey !== activeGreeting.key) {
+          state.lastGreetedEncounterKey = activeGreeting.key;
+          state.petBubbleText = COMPANION_REACTION_BUBBLES[companion][activeGreeting.kind];
+          state.petBubbleTimer = 2.8;
+        } else if (state.petBubbleTimer > 0) {
+          state.petBubbleTimer = Math.max(0, state.petBubbleTimer - dt);
+          if (state.petBubbleTimer === 0) {
+            state.petBubbleText = null;
+          }
+        }
+
+        const isPetTrotting = isMoving || Math.abs(targetPetOffsetX - petOffsetX) > 2.5;
+        const petGait: RunnerMovementState = isMoving ? movementState : isPetTrotting ? 'walk' : 'idle';
+        const effectivePetPhase = isMoving ? companionPhase : companionPhase + windTime * 7;
+
         const petRoadY = roadLeftY + (roadRightY - roadLeftY) * (((runnerX + petOffsetX) - (-20)) / (width + 40));
-        const petBounce = isMoving ? Math.abs(Math.sin(companionPhase)) * (bounceHeight * 0.8) : Math.sin(windTime * 2.5) * 1.2;
+        const petBaseBounce = isMoving
+          ? Math.abs(Math.sin(companionPhase)) * (bounceHeight * 0.8)
+          : petGait === 'idle'
+            ? 0
+            : Math.sin(windTime * 2.5) * 1.1;
+        const petGreetHop = state.petBubbleTimer > 0 && !isCelebrating
+          ? Math.abs(Math.sin(windTime * 7.5)) * 5.5
+          : 0;
+        const petBounce = petBaseBounce + petGreetHop;
         // Joyful pet hop bounce when reaching milestone
         const petJoyBounce = isCelebrating ? Math.abs(Math.sin((4.0 - state.celebrationTimer) * 7)) * 14 : 0;
 
@@ -3192,21 +4763,21 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
         // Pet sprite size (scaled to cute companion size ~44x44)
         const petDrawSize = 44;
         const petGroundDy = -petDrawSize * (27 / 32); // Feet on ground
-        // When running, cycle 4 run frames (0..3). When idle, hold a calm standing/sitting pose.
-        const petRunFrame = Math.floor(companionPhase / (Math.PI / 2)) % 4;
-        const petShibaCol = isMoving ? petRunFrame : 4;
-        const petCatCol = isMoving ? petRunFrame : 0;
-        const petBunnyCol = isMoving ? petRunFrame : 4;
+        const petCell = resolveCompanionSpriteCell(assets, companion, petGait, effectivePetPhase, windTime);
 
-        if (companion === 'shiba' && assets.petShiba) {
-          // Pixel Art Shiba Inu (8x8 grid of 32x32 cells, col 4 has standing pose, cols 0-3 run)
-          drawSprite(assets.petShiba, 8, 8, petShibaCol, 0, -petDrawSize / 2, petGroundDy, petDrawSize, petDrawSize);
-        } else if (companion === 'cat' && assets.petCat) {
-          // Pixel Art Cat (8x8 grid of 32x32 cells, col 0 has standing pose, cols 0-3 run)
-          drawSprite(assets.petCat, 8, 8, petCatCol, 0, -petDrawSize / 2, petGroundDy, petDrawSize, petDrawSize);
-        } else if (companion === 'bunny' && assets.petBunny) {
-          // Pixel Art Bunny (8x8 grid of 32x32 cells, col 4 has sitting pose, cols 0-3 hop)
-          drawSprite(assets.petBunny, 8, 8, petBunnyCol, 0, -petDrawSize / 2, petGroundDy, petDrawSize, petDrawSize);
+        if (petCell.sprite) {
+          // Unified 8x8 sheet layout: row 0 cols 0-3 run/hop, col 4 calm idle, row 1 cols 0-3 walk/trot
+          drawSprite(
+            petCell.sprite,
+            8,
+            8,
+            petCell.col,
+            petCell.row,
+            -petDrawSize / 2,
+            petGroundDy,
+            petDrawSize,
+            petDrawSize
+          );
         } else if (companion === 'shiba') {
           // SHIBA INU (Golden-tan, curled tail, pointy ears - fallback)
           const shibaGold = '#DE8C3B';
@@ -3361,8 +4932,152 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
           }
         }
 
+        // Brief greeting speech bubble when companion meets a roadside encounter
+        if (!isCelebrating && state.petBubbleText && state.petBubbleTimer > 0) {
+          const bAlpha = Math.min(1, (2.8 - state.petBubbleTimer) * 5, state.petBubbleTimer * 2);
+          if (bAlpha > 0.02) {
+            ctx.save();
+            ctx.globalAlpha = bAlpha;
+            ctx.font = 'bold 10px ui-sans-serif, system-ui, sans-serif';
+            const textW = ctx.measureText(state.petBubbleText).width;
+            const boxW = Math.max(46, textW + 14);
+            const boxH = 20;
+            const boxX = -boxW / 2;
+            const boxY = petGroundDy - 24;
+
+            ctx.fillStyle = 'rgba(255, 253, 247, 0.95)';
+            ctx.strokeStyle = '#D9B675';
+            ctx.lineWidth = 1.25;
+            ctx.beginPath();
+            ctx.roundRect(boxX, boxY, boxW, boxH, 8);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = 'rgba(255, 253, 247, 0.95)';
+            ctx.beginPath();
+            ctx.moveTo(-4, boxY + boxH - 1);
+            ctx.lineTo(4, boxY + boxH - 1);
+            ctx.lineTo(0, boxY + boxH + 4);
+            ctx.closePath();
+            ctx.fill();
+
+            ctx.fillStyle = '#5C4328';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(state.petBubbleText, 0, boxY + boxH / 2 + 0.5);
+            ctx.restore();
+          }
+        }
+
         ctx.restore();
       }
+
+      // ==========================================
+      // FOOTSTEP DUST / RAIN SPLASH & BREATH MICRO-VFX
+      // ==========================================
+      if (footstruckThisFrame && isMoving) {
+        if (curWeather === 'rain') {
+          for (let i = 0; i < 3; i++) {
+            spawnMicroFx(
+              state.microFx,
+              'splash',
+              runnerX - 2 + (Math.random() - 0.5) * 10,
+              runnerRoadY + 1,
+              -20 - speed * 3 + (Math.random() - 0.5) * 32,
+              -(48 + Math.random() * 44),
+              1.5 + Math.random() * 1.1,
+              0.34
+            );
+          }
+        } else {
+          for (let i = 0; i < 2; i++) {
+            spawnMicroFx(
+              state.microFx,
+              'dust',
+              runnerX - 6 + (Math.random() - 0.5) * 8,
+              runnerRoadY + 1,
+              -(18 + speed * 4.5 + Math.random() * 14),
+              -(8 + Math.random() * 12),
+              2.5 + Math.random() * 2.0,
+              0.42
+            );
+          }
+        }
+        if (companion !== 'none') {
+          const petPuffX = runnerX + state.petOffsetX - 2;
+          const petPuffY = roadLeftY + (roadRightY - roadLeftY) * ((petPuffX - (-20)) / (width + 40)) + 1;
+          spawnMicroFx(
+            state.microFx,
+            curWeather === 'rain' ? 'splash' : 'dust',
+            petPuffX,
+            petPuffY,
+            -(14 + speed * 3.5),
+            curWeather === 'rain' ? -42 : -9,
+            curWeather === 'rain' ? 1.4 : 2.1,
+            0.34
+          );
+        }
+      }
+
+      const showBreathVapor = isMoving && (theme === 'night' || curWeather === 'mist' || curStageId === 'hokkaido');
+      if (showBreathVapor && windTime - state.lastBreathTime >= 1.15) {
+        state.lastBreathTime = windTime;
+        for (let b = 0; b < 2; b++) {
+          spawnMicroFx(
+            state.microFx,
+            'breath',
+            runnerX + 8 + b * 4,
+            runnerRoadY - 60 - verticalBounce - b * 2,
+            -(14 + speed * 1.6 + Math.random() * 8),
+            -(12 + Math.random() * 7),
+            3.0 + b * 1.1,
+            0.85
+          );
+        }
+      }
+
+      // Render active micro-VFX pool in-place
+      const roadSlopeTan = Math.tan(inclineAngle);
+      ctx.save();
+      for (let i = 0; i < state.microFx.length; i++) {
+        const fx = state.microFx[i];
+        if (!fx.active) continue;
+        fx.life += dt;
+        if (fx.life >= fx.maxLife) {
+          fx.active = false;
+          continue;
+        }
+        const dx = fx.vx * dt;
+        fx.x += dx;
+        fx.y += fx.vy * dt + (fx.kind === 'dust' ? -dx * roadSlopeTan : 0);
+        if (fx.kind === 'splash') {
+          fx.vy += 210 * dt;
+        } else {
+          fx.size += dt * (fx.kind === 'breath' ? 5.2 : 3.4);
+        }
+
+        const fxAlpha = Math.sin((fx.life / fx.maxLife) * Math.PI);
+        if (fxAlpha <= 0.02) continue;
+
+        if (fx.kind === 'splash') {
+          ctx.fillStyle = `rgba(210, 238, 255, ${fxAlpha * 0.85})`;
+        } else if (fx.kind === 'breath') {
+          ctx.fillStyle = `rgba(235, 246, 255, ${fxAlpha * 0.42})`;
+        } else if (curStageId === 'hokkaido') {
+          ctx.fillStyle = `rgba(240, 244, 248, ${fxAlpha * 0.48})`;
+        } else if (theme === 'night') {
+          ctx.fillStyle = `rgba(175, 195, 215, ${fxAlpha * 0.36})`;
+        } else if (theme === 'sunset') {
+          ctx.fillStyle = `rgba(242, 200, 158, ${fxAlpha * 0.44})`;
+        } else {
+          ctx.fillStyle = `rgba(226, 206, 178, ${fxAlpha * 0.45})`;
+        }
+
+        ctx.beginPath();
+        ctx.arc(fx.x, fx.y, fx.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
 
       // ==========================================
       // PHASE 4: GHOST PACER RUNNER (Ethereal Virtual Companion)
@@ -3375,8 +5090,11 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
         // Clamp ghost so it stays visible on screen with badge
         const ghostX = Math.max(width * 0.08, Math.min(width * 0.88, rawGhostX));
         const ghostRoadY = roadLeftY + (roadRightY - roadLeftY) * ((ghostX - (-20)) / (width + 40));
-        const ghostBounce = Math.abs(Math.sin(state.pacerCadencePhase)) * 6;
-        const ghostForwardLean = Math.min(0.20, 0.04 + pacerSpeed * 0.012);
+        const pacerMovement = getRunnerMovementState(Math.max(0.2, pacerSpeed));
+        const ghostBounce = Math.abs(Math.sin(state.pacerCadencePhase)) * (pacerMovement === 'walk' ? 3 : 6);
+        const ghostForwardLean = pacerMovement === 'walk'
+          ? Math.min(0.06, pacerSpeed * 0.012)
+          : Math.min(0.20, 0.04 + pacerSpeed * 0.012);
 
         // Ghost Drop Shadow
         ctx.save();
@@ -3388,16 +5106,22 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
         ctx.fill();
         ctx.restore();
 
-        // Ghost Runner Sprite with ethereal neon glow & cyan filter
+        // Pre-baked cyan aura glow + cached offscreen hue-tinted Ghost Pacer sprite
+        drawGlow(ghostX, ghostRoadY - ghostBounce - 34, 40, 0.34, cyanGlowCanvas);
         ctx.save();
-        ctx.globalAlpha = 0.42;
-        ctx.filter = 'hue-rotate(185deg) brightness(1.35) drop-shadow(0 0 8px rgba(80, 220, 255, 0.85))';
+        ctx.globalAlpha = 0.46;
         ctx.translate(ghostX, ghostRoadY - ghostBounce);
         ctx.rotate(-inclineAngle + ghostForwardLean);
 
-        const ghostFrame = Math.floor(state.pacerCadencePhase / (Math.PI / 2)) % 4;
-        if (assets.runnerRun) {
-          drawSprite(assets.runnerRun, 4, 4, ghostFrame, 0, -runnerSpriteW / 2, runnerGroundDy, runnerSpriteW, runnerSpriteH);
+        const { sprite: ghostSprite, col: ghostFrame } = resolveRunnerSpriteFrame(
+          assets,
+          runnerGender,
+          pacerMovement,
+          state.pacerCadencePhase
+        );
+        if (ghostSprite) {
+          const tintedGhost = getTintedAsset(ghostSprite, 'hue-rotate(185deg) brightness(1.35)');
+          drawSprite(tintedGhost, 4, 4, ghostFrame, 0, -runnerSpriteW / 2, runnerGroundDy, runnerSpriteW, runnerSpriteH);
         }
         ctx.restore();
 
@@ -3471,20 +5195,21 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
         p.y += p.vy;
         p.rotation += p.rotSpeed;
 
-        // Wrap around screen with active weather / theme color
+        // Wrap around screen with active weather / theme / stage color
         if (p.type === 'rain') {
           if (p.y > height + 25 || p.x < -30) {
             p.y = -20;
             p.x = Math.random() * (width + 120);
+            p.color = getParticleColor(theme, curWeather, curStageId);
           }
         } else {
           if (p.x < -20) {
             p.x = width + 20;
-            p.color = getParticleColor(theme, curWeather);
+            p.color = getParticleColor(theme, curWeather, curStageId);
           }
           if (p.y > height + 20) {
             p.y = -20;
-            p.color = getParticleColor(theme, curWeather);
+            p.color = getParticleColor(theme, curWeather, curStageId);
           }
         }
 
@@ -3536,16 +5261,43 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
           ctx.arc(0, 0, p.size * 1.2, 0, Math.PI * 2);
           ctx.fill();
         } else if (theme === 'night') {
-          // Firefly Glowing Dot
+          // Bioluminescent Forest Fireflies (nature stages) or Neon Dusk Bokeh (Tokyo)
+          const hoverY = Math.sin(windTime * 2.6 + p.x * 0.04) * 3;
+          ctx.translate(p.x, p.y + hoverY);
+          const pulse = 0.42 + 0.58 * Math.sin(windTime * 3.8 + p.x * 0.07);
+          const coreAlpha = p.alpha * pulse;
+          const haloRgb = curStageId === 'tokyo'
+            ? (Math.floor(p.size * 10) % 2 === 0 ? '255, 130, 235' : '110, 238, 255')
+            : '226, 255, 128';
+          const coreRgb = curStageId === 'tokyo' ? '255, 245, 255' : '255, 252, 200';
+          ctx.fillStyle = `rgba(${haloRgb}, ${coreAlpha * 0.22})`;
+          ctx.beginPath();
+          ctx.arc(0, 0, p.size * 3.1, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = `rgba(${haloRgb}, ${coreAlpha * 0.48})`;
+          ctx.beginPath();
+          ctx.arc(0, 0, p.size * 1.7, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = `rgba(${coreRgb}, ${coreAlpha})`;
+          ctx.beginPath();
+          ctx.arc(0, 0, p.size * 0.72, 0, Math.PI * 2);
+          ctx.fill();
+        } else if (curStageId === 'kyoto' && (p.color.includes('163') || p.color.includes('204') || p.color.includes('124'))) {
+          // Kyoto Slender Sasa Bamboo Leaf
           ctx.translate(p.x, p.y);
           ctx.rotate(p.rotation);
-          const pulse = 0.4 + 0.6 * Math.sin(windTime * 4 + p.x);
-          ctx.fillStyle = `rgba(255, 245, 157, ${p.alpha * pulse})`;
+          ctx.fillStyle = p.color;
           ctx.beginPath();
-          ctx.arc(0, 0, p.size * 0.8, 0, Math.PI * 2);
+          ctx.ellipse(0, 0, p.size * 1.25, p.size * 0.28, 0, 0, Math.PI * 2);
           ctx.fill();
+          ctx.strokeStyle = 'rgba(54, 83, 20, 0.45)';
+          ctx.lineWidth = 0.8;
+          ctx.beginPath();
+          ctx.moveTo(-p.size * 1.1, 0);
+          ctx.lineTo(p.size * 1.1, 0);
+          ctx.stroke();
         } else {
-          // Petal / Leaf Shape
+          // Petal / Lavender Blossom Shape
           ctx.translate(p.x, p.y);
           ctx.rotate(p.rotation);
           ctx.fillStyle = p.color;
@@ -3556,6 +5308,51 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
         ctx.restore();
       });
 
+      // Phase 14: Floating Aid Station Treat Pickup Toast over Runner
+      if (nearbyAidCheckpoint) {
+        const rel = nearbyAidCheckpoint.distanceMeters - currentDistanceMeters;
+        const fadeOut = rel < -25 ? Math.max(0, (rel + 42) / 17) : 1;
+        if (fadeOut > 0.04) {
+          ctx.save();
+          ctx.globalAlpha = fadeOut;
+          const label = `+ ${nearbyAidCheckpoint.aidStationTreat.emoji} ${nearbyAidCheckpoint.aidStationTreat.name}`;
+          ctx.font = 'bold 11px ui-sans-serif, system-ui, sans-serif';
+          const pillW = Math.min(240, Math.max(128, ctx.measureText(label).width + 24));
+          const pillH = 24;
+          const floatOffset = Math.sin(windTime * 6) * 2.5;
+          const pillY = runnerRoadY - verticalBounce - 122 + floatOffset;
+
+          ctx.fillStyle = 'rgba(255, 251, 240, 0.96)';
+          ctx.strokeStyle = '#D4AF37';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.roundRect(runnerX - pillW / 2, pillY, pillW, pillH, 12);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.fillStyle = '#9A5B13';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, runnerX, pillY + pillH / 2 + 0.5);
+          ctx.restore();
+        }
+      }
+
+      // Phase 14: Wooden 100m Advance Approach Signpost on Horizon
+      const upcomingCpForSign = getNextCheckpoint(currentDistanceMeters, 10.5);
+      if (upcomingCpForSign && upcomingCpForSign.metersRemaining >= 1 && upcomingCpForSign.metersRemaining <= 120) {
+        drawCheckpointApproachSignpost(
+          ctx,
+          upcomingCpForSign.checkpoint,
+          upcomingCpForSign.metersRemaining,
+          width,
+          height,
+          roadRightY,
+          windTime,
+          theme
+        );
+      }
+
       // Continue animation loop
       animationFrameId = requestAnimationFrame(render);
     };
@@ -3564,6 +5361,7 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
 
     return () => {
       cancelAnimationFrame(animationFrameId);
+      tintedAssetCache.clear();
       window.removeEventListener('resize', handleResize);
       resizeObserver?.disconnect();
     };
@@ -3596,6 +5394,14 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
     onSetIncline(newIncline);
   };
 
+  const handleDirectIncline = (inc: number) => {
+    lastActionTimeRef.current = Date.now();
+    if (soundEnabled) audioCoach.playButtonTapSound();
+    const clamped = Math.min(20, Math.max(0, Math.round(inc)));
+    setTargetIncline(clamped);
+    onSetIncline(clamped);
+  };
+
   const handleToggleFullscreen = () => {
     if (!document.fullscreenElement) {
       containerRef.current?.requestFullscreen().catch(() => {});
@@ -3606,11 +5412,83 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
     }
   };
 
+  const toggleTopMenu = (menu: TopPopoverId) => {
+    setActiveTopMenu((prev) => (prev === menu ? null : menu));
+  };
+
+  const handleToggleZenMode = () => {
+    if (soundEnabled) audioCoach.playButtonTapSound();
+    setActiveTopMenu(null);
+    setZenMode((prev) => !prev);
+  };
+
+  const handleSelectScenicProfile = (profile: UserProfile) => {
+    if (soundEnabled) audioCoach.playButtonTapSound();
+    setActiveTopMenu(null);
+    if (profile.id === activeProfile.id || !onSelectProfile) return;
+
+    onSelectProfile(profile.id);
+    if (metrics.speedKmh <= 0.1) {
+      setTargetSpeed(profile.defaultStartSpeed ?? 3.0);
+    }
+
+    enqueueBanner({
+      id: `info_profile_${profile.id}`,
+      kind: 'info',
+      priority: 4,
+      emoji: profile.avatar || '🏃',
+      title: `สลับคนวิ่งเป็น ${profile.name} (${profile.weightKg}kg)`,
+      durationMs: 3000,
+    });
+  };
+
+  const handleOpenProfileManagerFromScenic = () => {
+    if (soundEnabled) audioCoach.playButtonTapSound();
+    setActiveTopMenu(null);
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+      setIsFullscreen(false);
+    }
+    onOpenProfileManager?.();
+  };
+
+  const runnerProfiles = profiles.length > 0 ? profiles : [activeProfile];
+  const favoriteSpeeds =
+    activeProfile?.favoriteSpeeds && activeProfile.favoriteSpeeds.length > 0
+      ? activeProfile.favoriteSpeeds
+      : [3.0, 4.5, 6.0, 8.0];
+  const favoriteInclines =
+    activeProfile?.favoriteInclines && activeProfile.favoriteInclines.length > 0
+      ? activeProfile.favoriteInclines
+      : [0, 2, 4, 6];
+  const isActiveSessionMidRun = metrics.distanceMeters >= 30 || metrics.elapsedSeconds >= 15;
+  const activeThemeOpt = THEME_OPTIONS.find((t) => t.id === theme) || THEME_OPTIONS[0];
+  const activeWeatherOpt = WEATHER_OPTIONS.find((w) => w.id === weather) || WEATHER_OPTIONS[0];
+  const activeCompanionOpt = COMPANION_OPTIONS.find((c) => c.id === companion) || COMPANION_OPTIONS[0];
+
   const isRunning = metrics.speedKmh > 0.1;
-  const distanceKm = (metrics.distanceMeters / 1000).toFixed(2);
+  const effectiveSpeedKmh = metrics.speedKmh > 0.1 ? metrics.speedKmh : simulatedSpeed;
+  const isDemoOrPreview = simulatedSpeed > 0 || previewStageId !== null;
+  const displayDistanceMeters = (metrics.distanceMeters <= 0 && isDemoOrPreview && demoDistanceMeters !== null)
+    ? demoDistanceMeters
+    : metrics.distanceMeters;
+  const isDemoSpeedActive = metrics.speedKmh <= 0.1 && simulatedSpeed > 0;
+  const isDemoDistActive = metrics.distanceMeters <= 0 && isDemoOrPreview && demoDistanceMeters !== null;
+  const distanceKm = (displayDistanceMeters / 1000).toFixed(2);
+  const displayEstimatedSteps = isDemoDistActive
+    ? Math.round(
+        calculateStepsForDistance(
+          displayDistanceMeters,
+          effectiveSpeedKmh || 4.0,
+          metrics.inclineLevel,
+          activeProfile.heightCm,
+          activeProfile.gender
+        )
+      )
+    : Math.round(metrics.estimatedSteps);
   const durationStr = formatDuration(metrics.elapsedSeconds);
   const caloriesStr = Math.round(metrics.caloriesBurned).toString();
-  const paceStr = formatPace(metrics.currentPaceSecPerKm);
+  const paceStr = formatPace(effectiveSpeedKmh);
   const currentTimeStr = currentTime.toLocaleTimeString('th-TH', { 
     hour: '2-digit', 
     minute: '2-digit', 
@@ -3621,33 +5499,58 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
   const targetKm = (goal?.type === 'distance' && goal.target > 0)
     ? goal.target
     : (goal?.type === 'time' && goal.target > 0)
-    ? Math.max(1, Math.round((goal.target / 60) * (metrics.speedKmh > 0 ? metrics.speedKmh : 5.0) * 10) / 10)
+    ? Math.max(1, Math.round((goal.target / 60) * (effectiveSpeedKmh > 0 ? effectiveSpeedKmh : 5.0) * 10) / 10)
     : 5.0;
 
-  const currentKm = metrics.distanceMeters / 1000;
-  const progressPercent = Math.min(100, Math.max(0, (currentKm / targetKm) * 100));
+  const currentKm = displayDistanceMeters / 1000;
+  const currentScenicStageId = previewStageId ?? getStageForDistance(displayDistanceMeters);
+  const routeTrackMaxKm = Math.max(
+    targetKm,
+    currentScenicStageId === 'tokyo' || currentKm > 7.5
+      ? 10.0
+      : currentScenicStageId === 'hokkaido' || currentKm > 5.0
+        ? 7.5
+        : targetKm
+  );
+  const progressPercent = Math.min(100, Math.max(0, (currentKm / routeTrackMaxKm) * 100));
   const remainingKm = Math.max(0, targetKm - currentKm);
   const remainingKmStr = remainingKm > 0 ? remainingKm.toFixed(2) : '0.00';
   const targetKmLabel = goal?.title || `เป้าหมาย ${targetKm.toFixed(1)} km`;
+  const nextClimb = TERRAIN_PROFILE.find((seg) => seg.atDistanceM > displayDistanceMeters) || null;
+  const metersToNextClimb = nextClimb
+    ? Math.max(0, Math.round(nextClimb.atDistanceM - displayDistanceMeters))
+    : null;
+  const nextCheckpointInfo = getNextCheckpoint(displayDistanceMeters, Math.max(routeTrackMaxKm, 10));
 
   // Companion emoji helper
   const companionEmoji = companion === 'shiba' ? '🐕' : companion === 'cat' ? '🐱' : companion === 'bunny' ? '🐰' : null;
 
-  // Key milestones and roadside encounters along the journey
+  // Phase 12 & 13: 12 Authentic Checkpoints aligned with the 4 Scenic Cities (3 per city) + Finish Flag
+  const activeStageCheckpoints = getCheckpointsForTargetKm(routeTrackMaxKm);
   const landmarkPins = [
-    { km: 0.3, label: 'แมวนำโชคศาลเจ้า', icon: '🐾' },
-    { km: 0.5, label: 'ซุ้มกาแฟดริป', icon: '☕' },
-    { km: 0.7, label: 'กวางนาราทักทาย', icon: '🦌' },
-    { km: 0.9, label: 'ซุ้มน้ำชาร่มแดง', icon: '🍵' },
-    { km: 1.0, label: 'สะพานซากุระ', icon: '🌸' },
-    { km: 1.2, label: 'ทางรถไฟโบราณ', icon: '🚃' },
-    { km: 1.5, label: 'หมู่บ้านชนบท', icon: '🏡' },
-    { km: 2.0, label: 'ทุ่งดอกไม้', icon: '🌾' },
-    { km: 2.5, label: 'จุดชมวิวเทือกเขา', icon: '🏔️' },
-    { km: 3.0, label: 'ประตูโทริอิ', icon: '⛩️' },
-    { km: 4.0, label: 'ริมทะเลสาบ', icon: '🌊' },
-    { km: targetKm, label: 'เส้นชัย', icon: '🏁' },
-  ].filter((p, idx, arr) => p.km <= targetKm && (idx === arr.length - 1 || p.km < targetKm));
+    ...activeStageCheckpoints.map((cp) => ({
+      id: cp.id,
+      km: cp.km,
+      label: cp.label,
+      icon: cp.icon,
+      stageAccent: cp.stageAccent,
+      treatEmoji: cp.aidStationTreat.emoji,
+      treatName: cp.aidStationTreat.name,
+      microStory: cp.microStory,
+      checkpoint: cp as ScenicCheckpoint | null,
+    })),
+    {
+      id: 'cp_finish_flag',
+      km: routeTrackMaxKm,
+      label: 'เส้นชัยเป้าหมาย',
+      icon: '🏁',
+      stageAccent: '#3B664E',
+      treatEmoji: '🏆',
+      treatName: 'เหรียญรางวัลผู้พิชิต',
+      microStory: 'เข้าสู่เส้นชัยเป้าหมายของการวิ่งวันนี้!',
+      checkpoint: (activeStageCheckpoints[activeStageCheckpoints.length - 1] ?? SCENIC_CHECKPOINTS[0]) as ScenicCheckpoint | null,
+    },
+  ].filter((p, idx, arr) => p.km <= routeTrackMaxKm && (idx === arr.length - 1 || p.km < routeTrackMaxKm));
 
   return (
     <div 
@@ -3657,8 +5560,7 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       {/* FULLSCREEN CANVAS VIEW */}
       <canvas 
         ref={canvasRef} 
-        className="absolute inset-0 w-full h-full block cursor-pointer"
-        onClick={() => setZenMode(!zenMode)}
+        className="absolute inset-0 w-full h-full block"
       />
 
       {/* SHUTTER FLASH OVERLAY (Scenic Postcard) */}
@@ -3666,34 +5568,143 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
         <div className="absolute inset-0 bg-white pointer-events-none z-50 animate-out fade-out duration-300" />
       )}
 
+      {/* SHARED CLICK-AWAY BACKDROP FOR TOP BAR POPOVERS */}
+      {activeTopMenu && (
+        <div
+          className="fixed inset-0 z-[25]"
+          onClick={() => setActiveTopMenu(null)}
+        />
+      )}
+
       {/* TOP FLOATING CONTROL BAR (Responsive for iPad Split View & Mobile) */}
-      <div className={`relative z-20 p-2 sm:p-4 flex flex-wrap items-center justify-between gap-2 transition-all duration-300 ${
-        zenMode ? 'opacity-20 hover:opacity-100' : 'opacity-100'
+      <div className={`relative shrink-0 ${activeTopMenu ? 'z-30' : 'z-20'} px-2 py-2 sm:px-4 sm:py-2.5 flex flex-wrap items-center justify-between gap-2 transition-all duration-300 ${
+        zenMode ? 'opacity-0 -translate-y-4 pointer-events-none' : 'opacity-100 translate-y-0'
       }`}>
-        {/* Left: Stage Progress & Theme Switcher & Companion Picker */}
+        {/* Left: Active Runner Switcher, Stage Picker & Consolidated Scene Settings */}
         <div className="flex flex-wrap items-center gap-2">
+          {/* Active Runner / Login Switcher Pill & Popover (Phase 2) */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => toggleTopMenu('profile')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-2xl border backdrop-blur-md shadow-cozy-sm text-xs font-bold cursor-pointer transition-all hover:scale-102 active:scale-98 ${
+                activeTopMenu === 'profile'
+                  ? 'bg-[#3B664E] text-white border-[#3B664E]'
+                  : 'bg-white/95 text-[#2C2621] border-[#CDE0D3] hover:border-[#52796F]'
+              }`}
+              title={`กำลังวิ่งในชื่อ: ${activeProfile.name} (${activeProfile.weightKg}kg) • แตะเพื่อสลับคนวิ่งหรือจัดการโปรไฟล์`}
+            >
+              <span className="text-sm leading-none">{activeProfile.avatar || '🏃‍♀️'}</span>
+              <span className="font-black truncate max-w-[85px] sm:max-w-[130px]">{activeProfile.name}</span>
+              <span className={`font-mono text-[10px] px-1.5 py-0.5 rounded-full hidden sm:inline ${
+                activeTopMenu === 'profile' ? 'bg-white/20 text-white' : 'bg-[#EAF2EC] text-[#3B664E]'
+              }`}>
+                {activeProfile.weightKg}kg
+              </span>
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-150 ${activeTopMenu === 'profile' ? 'rotate-180' : ''}`} />
+            </button>
+
+            {activeTopMenu === 'profile' && (
+              <div className="absolute left-0 top-full mt-2 w-72 sm:w-80 p-3.5 rounded-3xl bg-white/95 backdrop-blur-xl border border-[#EDE6DC] shadow-cozy-lg z-50 animate-in fade-in zoom-in-95 duration-150 space-y-3 text-[#2C2621]">
+                <div className="flex items-center justify-between pb-2 border-b border-[#F0EAE1]">
+                  <div className="flex items-center gap-1.5 text-xs font-black text-[#3B664E]">
+                    <Users className="w-3.5 h-3.5 text-[#52796F]" />
+                    <span>ผู้ใช้งาน / สลับคนวิ่ง ({runnerProfiles.length})</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTopMenu(null)}
+                    className="text-[#8C827A] hover:text-[#2C2621] text-xs font-bold cursor-pointer px-1"
+                  >
+                    ✕
+                  </button>
+                </div>
+
+                {isActiveSessionMidRun && (
+                  <div className="p-2.5 rounded-2xl bg-[#FEF9E7] border border-[#F9E79F] text-[10px] leading-relaxed text-[#7D6608] font-medium">
+                    ⚠️ กำลังวิ่งอยู่แล้ว ({distanceKm} km) — หากสลับคนวิ่งตอนนี้ รอบนี้จะถูกบันทึกในชื่อคนใหม่ และปรับน้ำหนักคำนวณแคลอรี่ต่อจากนี้
+                  </div>
+                )}
+
+                <div className="space-y-1.5 max-h-60 overflow-y-auto pr-0.5">
+                  {runnerProfiles.map((p) => {
+                    const isSelected = p.id === activeProfile.id;
+                    const pStart = p.defaultStartSpeed ?? 3.0;
+                    const pFavs = p.favoriteSpeeds && p.favoriteSpeeds.length > 0 ? p.favoriteSpeeds : [3.0, 4.5, 6.0, 8.0];
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => handleSelectScenicProfile(p)}
+                        className={`w-full p-2.5 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                          isSelected
+                            ? 'bg-[#EAF2EC]/80 border-[#52796F] ring-1 ring-[#52796F] shadow-cozy-sm'
+                            : 'bg-[#FAF7F2]/80 border-[#EDE6DC] hover:bg-white hover:border-[#CDE0D3]'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className={`w-9 h-9 rounded-xl flex items-center justify-center text-lg shrink-0 border ${
+                            isSelected ? 'bg-white border-[#52796F]' : 'bg-white border-[#EDE6DC]'
+                          }`}>
+                            {p.avatar || '🏃‍♀️'}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-xs font-black text-[#2C2621] truncate">{p.name}</span>
+                              {isSelected && (
+                                <span className="text-[9px] font-bold px-1.5 py-0.5 rounded-full bg-[#3B664E] text-white shrink-0">
+                                  กำลังวิ่ง
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-[10px] text-[#7A6E65] font-mono mt-0.5 truncate">
+                              {p.weightKg}kg • เริ่ม {pStart.toFixed(1)} • ⭐ {pFavs.slice(0, 3).map((s) => s.toFixed(1)).join('/')}
+                            </div>
+                          </div>
+                        </div>
+                        {isSelected && <Check className="w-4 h-4 text-[#3B664E] shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {onOpenProfileManager && (
+                  <button
+                    type="button"
+                    onClick={handleOpenProfileManagerFromScenic}
+                    className="w-full py-2 px-3 rounded-2xl bg-[#FAF7F2] hover:bg-[#EAF2EC] text-[#3B664E] border border-dashed border-[#A8CCA8] text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer active:scale-98"
+                  >
+                    <UserPlus className="w-3.5 h-3.5" />
+                    <span>จัดการโปรไฟล์ / + เพิ่มคนวิ่งใหม่</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
           {/* Active Stage Indicator Badge & Stage Jump Popover */}
           <div className="relative">
             {(() => {
-              const activeStageId = previewStageId || getStageForDistance(metrics.distanceMeters);
+              const activeStageId = getStageForDistance(displayDistanceMeters);
               const activeStage = SCENIC_STAGES[activeStageId];
+              const isStageMenuOpen = activeTopMenu === 'stage';
               return (
                 <button
                   type="button"
-                  onClick={() => setShowStageMenu(!showStageMenu)}
+                  onClick={() => toggleTopMenu('stage')}
                   className={`flex items-center gap-2 px-3 py-1.5 rounded-2xl border backdrop-blur-md shadow-cozy-sm text-xs font-semibold cursor-pointer transition-all hover:scale-102 active:scale-98 ${
-                    showStageMenu
+                    isStageMenuOpen
                       ? 'bg-[#2C2621] text-white border-[#2C2621]'
                       : 'bg-white/95 text-[#2C2621] border-[#EDE6DC] hover:border-[#D4AF37]'
                   }`}
                   title="คลิกเพื่อเลือกเมือง / ทดสอบด่านและจำลองการวิ่ง"
                 >
-                  <div className="w-5 h-5 rounded-lg border border-[#C44536]/30 bg-[#FDF4F2] flex items-center justify-center overflow-hidden shrink-0">
-                    <img src={activeStage.stampSrc} alt={activeStage.name} className="w-4 h-4 object-contain" />
+                  <div className="w-6 h-6 rounded-full border border-[#E2D9CC] bg-[#FAF7F2] flex items-center justify-center shrink-0 p-0.5 shadow-sm">
+                    <img src={activeStage.stampSrc} alt={activeStage.name} className="w-full h-full object-contain" />
                   </div>
                   <div className="flex items-center gap-1.5 text-left">
-                    <span className="font-black truncate max-w-[120px] sm:max-w-none">{activeStage.name}</span>
-                    <span className={`font-mono text-[10px] px-1.5 py-0.5 rounded-full ${showStageMenu ? 'bg-white/20 text-white' : 'bg-[#F3EFE6] text-[#7A6E65]'}`}>
+                    <span className="font-black truncate max-w-[110px] sm:max-w-none">{activeStage.name}</span>
+                    <span className={`font-mono text-[10px] px-1.5 py-0.5 rounded-full ${isStageMenuOpen ? 'bg-white/20 text-white' : 'bg-[#F3EFE6] text-[#7A6E65]'}`}>
                       {activeStage.rangeKm}
                     </span>
                   </div>
@@ -3701,16 +5712,8 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
               );
             })()}
 
-            {/* Click-away backdrop */}
-            {showStageMenu && (
-              <div
-                className="fixed inset-0 z-40"
-                onClick={() => setShowStageMenu(false)}
-              />
-            )}
-
             {/* Stage Selector & Simulator Popover Menu */}
-            {showStageMenu && (
+            {activeTopMenu === 'stage' && (
               <div className="absolute left-0 top-full mt-2 w-80 sm:w-96 p-4 rounded-3xl bg-white/95 backdrop-blur-xl border border-[#EDE6DC] shadow-cozy-lg z-50 animate-in fade-in zoom-in-95 duration-150 space-y-3.5 text-[#2C2621]">
                 {/* Header */}
                 <div className="flex items-center justify-between pb-2 border-b border-[#F0EAE1]">
@@ -3719,7 +5722,8 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
                     <span>เลือกดูเมือง & ทดสอบด่าน (Stage Preview)</span>
                   </div>
                   <button
-                    onClick={() => setShowStageMenu(false)}
+                    type="button"
+                    onClick={() => setActiveTopMenu(null)}
                     className="text-[#8C827A] hover:text-[#2C2621] text-xs font-bold cursor-pointer px-1"
                   >
                     ✕
@@ -3730,9 +5734,10 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   {(Object.keys(SCENIC_STAGES) as StageId[]).map((sId) => {
                     const stg = SCENIC_STAGES[sId];
-                    const isSelected = (previewStageId || getStageForDistance(metrics.distanceMeters)) === sId;
+                    const isSelected = getStageForDistance(displayDistanceMeters) === sId;
                     return (
                       <button
+                        type="button"
                         key={sId}
                         onClick={() => handleJumpToStage(sId)}
                         className={`p-2.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
@@ -3742,7 +5747,9 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
                         }`}
                       >
                         <div className="flex items-center justify-between gap-1 mb-1.5">
-                          <img src={stg.stampSrc} alt={stg.name} className="w-6 h-6 object-contain" />
+                          <div className="w-8 h-8 rounded-full bg-[#FAF7F2] border border-[#E2D9CC] p-0.5 flex items-center justify-center shrink-0 shadow-sm">
+                            <img src={stg.stampSrc} alt={stg.name} className="w-full h-full object-contain" />
+                          </div>
                           <span className="text-[10px] font-mono font-bold text-[#8C827A] bg-[#F4EEE4] px-1.5 py-0.5 rounded-full">
                             {stg.rangeKm.split(' ')[0]}
                           </span>
@@ -3754,6 +5761,59 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
                       </button>
                     );
                   })}
+                </div>
+
+                {/* Phase 12 & 13: 3 Clickable Checkpoints & Aid Stations of the Active Stage */}
+                <div className="pt-2 border-t border-[#F0EAE1] space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-[#5A5047]">
+                    <span>📍 จุดเช็คพอยต์ & ของว่าง ({SCENIC_STAGES[currentScenicStageId].name.split(' ')[0]})</span>
+                    <span className="text-[10px] font-bold text-[#52796F]">แตะเพื่อดูโพลารอยด์</span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {getCheckpointsByStage(currentScenicStageId).map((cp) => {
+                      const isPassed = displayDistanceMeters >= cp.distanceMeters;
+                      return (
+                        <button
+                          type="button"
+                          key={cp.id}
+                          onClick={() => {
+                            if (soundEnabled) audioCoach.playButtonTapSound();
+                            setActiveTopMenu(null);
+                            setSelectedCheckpointModal(cp);
+                          }}
+                          className={`w-full text-left flex items-center gap-2.5 p-2 rounded-2xl border transition-all cursor-pointer active:scale-[0.98] ${
+                            isPassed
+                              ? 'bg-[#EAF4F1]/90 border-[#B8D8D0] hover:border-[#52796F]'
+                              : 'bg-[#FAF7F2] border-[#EDE6DC] hover:bg-white hover:border-[#D4AF37]'
+                          }`}
+                        >
+                          <div className="w-10 h-10 rounded-xl bg-white border border-[#E5DDD0] p-1 flex items-center justify-center shrink-0 overflow-hidden shadow-xs">
+                            <img
+                              src={cp.imageSrc}
+                              alt={cp.label}
+                              className="w-full h-full object-contain"
+                            />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[11px] font-black text-[#2C2621] truncate">
+                                {cp.icon} {cp.label}
+                              </span>
+                              <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded-full bg-white border border-[#E5DDD0] text-[#52796F] shrink-0">
+                                {cp.km.toFixed(1)} km
+                              </span>
+                            </div>
+                            <div className="text-[10px] text-[#7A6E65] truncate mt-0.5">
+                              {cp.aidStationTreat.emoji} {cp.aidStationTreat.name} •{' '}
+                              <span className="text-[#3B664E] font-semibold">
+                                {cp.aidStationTreat.energyBoostLabel}
+                              </span>
+                            </div>
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
 
                 {/* Simulated Walking & Jogging Toggle */}
@@ -3775,6 +5835,7 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
                       { label: 'วิ่ง 7 km/h', spd: 7.0 },
                     ].map((btn) => (
                       <button
+                        type="button"
                         key={btn.spd}
                         onClick={() => setSimulatedSpeed(btn.spd)}
                         className={`py-1.5 px-2 rounded-xl text-xs font-bold transition-all cursor-pointer ${
@@ -3789,8 +5850,9 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
                   </div>
 
                   {/* Reset to Treadmill Real Distance */}
-                  {previewStageId && (
+                  {(previewStageId || simulatedSpeed > 0 || demoDistanceMeters !== null) && (
                     <button
+                      type="button"
                       onClick={handleResetToRealTreadmill}
                       className="w-full mt-1 py-1.5 rounded-xl bg-white border border-[#E0D8CB] hover:bg-[#FAF7F2] text-[11px] font-bold text-[#8C827A] hover:text-[#2C2621] transition-all cursor-pointer text-center"
                     >
@@ -3802,201 +5864,224 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
             )}
           </div>
 
-          {/* Theme Selector with Real-World Time Auto-Sync */}
-          <div className="flex items-center gap-1 bg-white/90 backdrop-blur-md px-2.5 py-1.5 rounded-2xl border border-[#EDE6DC] shadow-cozy-sm text-xs font-medium">
-            {/* Auto Real-Time Mode Toggle */}
+          {/* Consolidated Scene, Atmosphere & Running Aids Popover (Phase 3) */}
+          <div className="relative">
             <button
-              onClick={handleEnableAutoTheme}
-              className={`px-2.5 py-1 rounded-xl transition-all cursor-pointer flex items-center gap-1.5 ${
-                isAutoTheme 
-                  ? 'bg-[#52796F] text-white font-bold shadow-cozy-sm' 
-                  : 'text-[#5A5047] hover:bg-[#FAF7F2]'
+              type="button"
+              onClick={() => toggleTopMenu('scene')}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-2xl border backdrop-blur-md shadow-cozy-sm text-xs font-bold cursor-pointer transition-all hover:scale-102 active:scale-98 ${
+                activeTopMenu === 'scene'
+                  ? 'bg-[#52796F] text-white border-[#52796F]'
+                  : 'bg-white/90 text-[#2C2621] border-[#EDE6DC] hover:border-[#52796F]'
               }`}
-              title={`ปรับธีมอัตโนมัติตามเวลาจริง (ขณะนี้ ${currentTimeStr} น. - ${getTimePeriodLabel(currentTime)})`}
+              title={`ฉาก: ${activeThemeOpt.label} • อากาศ: ${activeWeatherOpt.label} • เพื่อนร่วมทาง: ${activeCompanionOpt.label} • แตะเพื่อปรับบรรยากาศและตั้งค่า`}
             >
-              <Clock className="w-3 h-3" />
-              <span>เวลาจริง ({currentTimeStr})</span>
+              <span className="flex items-center gap-1 text-xs leading-none">
+                <span>{activeThemeOpt.emoji}</span>
+                <span>{activeWeatherOpt.emoji}</span>
+                <span>{activeCompanionOpt.emoji}</span>
+              </span>
+              <span className="hidden sm:inline font-bold">ฉาก & ตั้งค่า</span>
+              {autoInclineEnabled && (
+                <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-extrabold ${
+                  activeTopMenu === 'scene' ? 'bg-white/20 text-white' : 'bg-[#EBF5FB] text-[#2980B9]'
+                }`}>
+                  ⛰️
+                </span>
+              )}
+              {targetFps === 30 && (
+                <span className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono font-bold ${
+                  activeTopMenu === 'scene' ? 'bg-white/20 text-white' : 'bg-[#FEF9E7] text-[#B7950B]'
+                }`}>
+                  30fps
+                </span>
+              )}
+              <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-150 ${activeTopMenu === 'scene' ? 'rotate-180' : ''}`} />
             </button>
 
-            <span className="text-[#D7CEC3] text-[11px] px-0.5">|</span>
+            {activeTopMenu === 'scene' && (
+              <div className="absolute left-0 top-full mt-2 w-80 sm:w-96 max-h-[75vh] overflow-y-auto p-3.5 sm:p-4 rounded-3xl bg-white/95 backdrop-blur-xl border border-[#EDE6DC] shadow-cozy-lg z-50 animate-in fade-in zoom-in-95 duration-150 space-y-3.5 text-[#2C2621]">
+                <div className="flex items-center justify-between pb-2 border-b border-[#F0EAE1]">
+                  <div className="flex items-center gap-1.5 text-xs font-black text-[#3B664E]">
+                    <span>🎨</span>
+                    <span>ตั้งค่าฉาก บรรยากาศ & ระบบช่วยวิ่ง</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTopMenu(null)}
+                    className="text-[#8C827A] hover:text-[#2C2621] text-xs font-bold cursor-pointer px-1"
+                  >
+                    ✕
+                  </button>
+                </div>
 
-            {/* Sakura Morning (06:00 - 11:00) */}
-            <button
-              onClick={() => handleSelectTheme('sakura')}
-              className={`px-2 py-1 rounded-xl transition-all cursor-pointer flex items-center gap-1 ${
-                !isAutoTheme && theme === 'sakura'
-                  ? 'bg-[#52796F] text-white font-bold shadow-cozy-sm'
-                  : isAutoTheme && theme === 'sakura'
-                  ? 'bg-[#EAF2EC] text-[#3B664E] font-semibold border border-[#CDE0D3]'
-                  : 'text-[#5A5047] hover:bg-[#FAF7F2]'
-              }`}
-              title="หุบเขาซากุระ (เช้าตรู่ 06:00 - 11:00)"
-            >
-              <span>🌸</span>
-              <span>ซากุระ</span>
-              {isAutoTheme && theme === 'sakura' && <span className="text-[9px] opacity-75">●</span>}
-            </button>
+                {/* Section 1: Theme & Real-World Clock */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-[11px] font-bold text-[#7A6E65]">
+                    <span>ช่วงเวลาและสีท้องฟ้า</span>
+                    <span className="font-mono text-[10px] text-[#52796F]">
+                      {isAutoTheme ? `ซิงค์เวลาจริง (${currentTimeStr})` : `เลือกเอง: ${activeThemeOpt.label}`}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleEnableAutoTheme}
+                    className={`w-full px-3 py-2 rounded-2xl text-xs transition-all cursor-pointer flex items-center justify-between border ${
+                      isAutoTheme
+                        ? 'bg-[#52796F] text-white border-[#52796F] font-bold shadow-cozy-sm'
+                        : 'bg-[#FAF7F2] text-[#5A5047] border-[#EDE6DC] hover:bg-white'
+                    }`}
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <Clock className="w-3.5 h-3.5" />
+                      <span>อัตโนมัติตามเวลาจริง ({currentTimeStr} น.)</span>
+                    </span>
+                    <span className={`text-[10px] ${isAutoTheme ? 'text-white/90' : 'text-[#8C827A]'}`}>
+                      {getTimePeriodLabel(currentTime)}
+                    </span>
+                  </button>
 
-            {/* Cozy Countryside (11:00 - 17:00) */}
-            <button
-              onClick={() => handleSelectTheme('countryside')}
-              className={`px-2 py-1 rounded-xl transition-all cursor-pointer flex items-center gap-1 ${
-                !isAutoTheme && theme === 'countryside'
-                  ? 'bg-[#52796F] text-white font-bold shadow-cozy-sm'
-                  : isAutoTheme && theme === 'countryside'
-                  ? 'bg-[#EAF2EC] text-[#3B664E] font-semibold border border-[#CDE0D3]'
-                  : 'text-[#5A5047] hover:bg-[#FAF7F2]'
-              }`}
-              title="ทุ่งหญ้าชนบท (กลางวัน 11:00 - 17:00)"
-            >
-              <span>☕</span>
-              <span>ชนบท</span>
-              {isAutoTheme && theme === 'countryside' && <span className="text-[9px] opacity-75">●</span>}
-            </button>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {THEME_OPTIONS.map((opt) => {
+                      const isManualActive = !isAutoTheme && theme === opt.id;
+                      const isAutoCurrent = isAutoTheme && theme === opt.id;
+                      return (
+                        <button
+                          type="button"
+                          key={opt.id}
+                          onClick={() => handleSelectTheme(opt.id)}
+                          title={opt.title}
+                          className={`px-2.5 py-2 rounded-2xl text-xs transition-all cursor-pointer flex items-center justify-between border ${
+                            isManualActive
+                              ? 'bg-[#52796F] text-white border-[#52796F] font-bold shadow-cozy-sm'
+                              : isAutoCurrent
+                              ? 'bg-[#EAF2EC] text-[#3B664E] border-[#CDE0D3] font-semibold'
+                              : 'bg-[#FAF7F2] text-[#5A5047] border-[#EDE6DC] hover:bg-white'
+                          }`}
+                        >
+                          <span className="flex items-center gap-1.5">
+                            <span>{opt.emoji}</span>
+                            <span>{opt.label}</span>
+                          </span>
+                          <span className={`text-[9px] font-mono ${isManualActive ? 'text-white/80' : 'text-[#8C827A]'}`}>
+                            {opt.timeRange}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
-            {/* Sunset Beach (17:00 - 19:00 e.g. 18:00) */}
-            <button
-              onClick={() => handleSelectTheme('sunset')}
-              className={`px-2 py-1 rounded-xl transition-all cursor-pointer flex items-center gap-1 ${
-                !isAutoTheme && theme === 'sunset'
-                  ? 'bg-[#52796F] text-white font-bold shadow-cozy-sm'
-                  : isAutoTheme && theme === 'sunset'
-                  ? 'bg-[#EAF2EC] text-[#3B664E] font-semibold border border-[#CDE0D3]'
-                  : 'text-[#5A5047] hover:bg-[#FAF7F2]'
-              }`}
-              title="เลียบหาดอัสดง (ตะวันตกดิน 17:00 - 19:00 เช่น 18.00 น.)"
-            >
-              <span>🌅</span>
-              <span>ตะวันตกดิน</span>
-              {isAutoTheme && theme === 'sunset' && <span className="text-[9px] opacity-75">●</span>}
-            </button>
+                {/* Section 2: Weather */}
+                <div className="space-y-1.5 pt-2 border-t border-[#F0EAE1]">
+                  <div className="text-[11px] font-bold text-[#7A6E65]">สภาพอากาศ (Weather)</div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {WEATHER_OPTIONS.map((opt) => {
+                      const isActive = weather === opt.id;
+                      return (
+                        <button
+                          type="button"
+                          key={opt.id}
+                          onClick={() => handleSelectWeather(opt.id)}
+                          title={opt.title}
+                          className={`py-2 px-1 rounded-2xl border text-[11px] transition-all cursor-pointer flex flex-col items-center gap-0.5 ${
+                            isActive
+                              ? `${opt.activeClass} font-bold shadow-cozy-sm`
+                              : 'bg-[#FAF7F2] text-[#5A5047] border-[#EDE6DC] hover:bg-white'
+                          }`}
+                        >
+                          <span className="text-sm leading-none">{opt.emoji}</span>
+                          <span className="truncate max-w-full">{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
-            {/* Starry Night (19:00 - 06:00) */}
-            <button
-              onClick={() => handleSelectTheme('night')}
-              className={`px-2 py-1 rounded-xl transition-all cursor-pointer flex items-center gap-1 ${
-                !isAutoTheme && theme === 'night'
-                  ? 'bg-[#52796F] text-white font-bold shadow-cozy-sm'
-                  : isAutoTheme && theme === 'night'
-                  ? 'bg-[#EAF2EC] text-[#3B664E] font-semibold border border-[#CDE0D3]'
-                  : 'text-[#5A5047] hover:bg-[#FAF7F2]'
-              }`}
-              title="คืนดาวพราว (ค่ำคืน 19:00 - 06:00)"
-            >
-              <span>🌙</span>
-              <span>คืนดาว</span>
-              {isAutoTheme && theme === 'night' && <span className="text-[9px] opacity-75">●</span>}
-            </button>
-          </div>
+                {/* Section 3: Companion */}
+                <div className="space-y-1.5 pt-2 border-t border-[#F0EAE1]">
+                  <div className="text-[11px] font-bold text-[#7A6E65]">เพื่อนร่วมทาง (Companion)</div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {COMPANION_OPTIONS.map((opt) => {
+                      const isActive = companion === opt.id;
+                      return (
+                        <button
+                          type="button"
+                          key={opt.id}
+                          onClick={() => setCompanion(opt.id)}
+                          title={opt.title}
+                          className={`py-2 px-1 rounded-2xl border text-[11px] transition-all cursor-pointer flex flex-col items-center gap-0.5 ${
+                            isActive
+                              ? `${opt.activeClass} font-bold shadow-cozy-sm`
+                              : 'bg-[#FAF7F2] text-[#5A5047] border-[#EDE6DC] hover:bg-white'
+                          }`}
+                        >
+                          <span className="text-sm leading-none">{opt.emoji}</span>
+                          <span className="truncate max-w-full">{opt.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
-          {/* Companion Animal Selector */}
-          <div className="hidden sm:flex items-center gap-1 bg-white/85 backdrop-blur-md px-2.5 py-1.5 rounded-2xl border border-[#EDE6DC] shadow-cozy-sm text-xs font-medium">
-            <span className="text-[#8C827A] px-1 text-[11px]">เพื่อนร่วมทาง:</span>
-            <button
-              onClick={() => setCompanion('shiba')}
-              className={`px-2 py-1 rounded-xl transition-all cursor-pointer ${
-                companion === 'shiba' ? 'bg-[#C46849] text-white font-bold' : 'text-[#5A5047] hover:bg-[#FAF7F2]'
-              }`}
-              title="น้องหมาชิบะ"
-            >
-              🐕 ชิบะ
-            </button>
-            <button
-              onClick={() => setCompanion('cat')}
-              className={`px-2 py-1 rounded-xl transition-all cursor-pointer ${
-                companion === 'cat' ? 'bg-[#C46849] text-white font-bold' : 'text-[#5A5047] hover:bg-[#FAF7F2]'
-              }`}
-              title="น้องแมวส้ม"
-            >
-              🐈 แมวส้ม
-            </button>
-            <button
-              onClick={() => setCompanion('bunny')}
-              className={`px-2 py-1 rounded-xl transition-all cursor-pointer ${
-                companion === 'bunny' ? 'bg-[#C46849] text-white font-bold' : 'text-[#5A5047] hover:bg-[#FAF7F2]'
-              }`}
-              title="น้องกระต่าย"
-            >
-              🐰 กระต่าย
-            </button>
-            <button
-              onClick={() => setCompanion('none')}
-              className={`px-2 py-1 rounded-xl transition-all cursor-pointer ${
-                companion === 'none' ? 'bg-[#52796F] text-white font-bold' : 'text-[#8C827A] hover:bg-[#FAF7F2]'
-              }`}
-              title="วิ่งเดี่ยว"
-            >
-              เดี่ยว
-            </button>
-          </div>
+                {/* Section 4: Treadmill & Performance Aids */}
+                <div className="space-y-2 pt-2 border-t border-[#F0EAE1]">
+                  <div className="text-[11px] font-bold text-[#7A6E65]">ระบบช่วยวิ่ง & ประสิทธิภาพ</div>
 
-          {/* Weather Selector (Phase 2) */}
-          <div className="hidden md:flex items-center gap-1 bg-white/85 backdrop-blur-md px-2.5 py-1.5 rounded-2xl border border-[#EDE6DC] shadow-cozy-sm text-xs font-medium">
-            <span className="text-[#8C827A] px-1 text-[11px]">สภาพอากาศ:</span>
-            <button
-              onClick={() => handleSelectWeather('clear')}
-              className={`px-2 py-1 rounded-xl transition-all cursor-pointer flex items-center gap-1 ${
-                weather === 'clear' ? 'bg-[#52796F] text-white font-bold shadow-cozy-sm' : 'text-[#5A5047] hover:bg-[#FAF7F2]'
-              }`}
-              title="อากาศแจ่มใส (ตามธีมหลัก)"
-            >
-              <span>☀️</span>
-              <span>แจ่มใส</span>
-            </button>
-            <button
-              onClick={() => handleSelectWeather('rain')}
-              className={`px-2 py-1 rounded-xl transition-all cursor-pointer flex items-center gap-1 ${
-                weather === 'rain' ? 'bg-[#4A7A96] text-white font-bold shadow-cozy-sm' : 'text-[#5A5047] hover:bg-[#FAF7F2]'
-              }`}
-              title="ฝนตกปรอยๆ บรรยากาศอบอุ่น (Cozy Drizzle)"
-            >
-              <span>🌧️</span>
-              <span>ฝนปรอย</span>
-            </button>
-            <button
-              onClick={() => handleSelectWeather('mist')}
-              className={`px-2 py-1 rounded-xl transition-all cursor-pointer flex items-center gap-1 ${
-                weather === 'mist' ? 'bg-[#6B7F8C] text-white font-bold shadow-cozy-sm' : 'text-[#5A5047] hover:bg-[#FAF7F2]'
-              }`}
-              title="หมอกยามเช้าลอยเรี่ยเขา (Morning Mist)"
-            >
-              <span>🌫️</span>
-              <span>หมอก</span>
-            </button>
-            <button
-              onClick={() => handleSelectWeather('autumn')}
-              className={`px-2 py-1 rounded-xl transition-all cursor-pointer flex items-center gap-1 ${
-                weather === 'autumn' ? 'bg-[#C46849] text-white font-bold shadow-cozy-sm' : 'text-[#5A5047] hover:bg-[#FAF7F2]'
-              }`}
-              title="ลมใบไม้ร่วงสีทอง (Autumn Breeze)"
-            >
-              <span>🍂</span>
-              <span>ใบไม้ร่วง</span>
-            </button>
-          </div>
+                  {/* Auto-Incline Row */}
+                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-[#FAF7F2] border border-[#EDE6DC]">
+                    <div>
+                      <div className="text-xs font-bold text-[#2C2621] flex items-center gap-1">
+                        <span>⛰️</span>
+                        <span>ไต่เขาตามวิว (Auto-Incline)</span>
+                      </div>
+                      <div className="text-[10px] text-[#8C827A]">
+                        ปรับความชันอัตโนมัติตามเนิน + เตือนล่วงหน้า 5 วิ
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleAutoIncline}
+                      className={`px-3 py-1.5 rounded-xl text-[11px] font-bold transition-all cursor-pointer shrink-0 ${
+                        autoInclineEnabled
+                          ? 'bg-[#2980B9] text-white shadow-cozy-sm'
+                          : 'bg-white text-[#7A6E65] border border-[#E0D8CB] hover:bg-[#F3EFE6]'
+                      }`}
+                    >
+                      {autoInclineEnabled ? 'เปิดอยู่' : 'ปิด'}
+                    </button>
+                  </div>
 
-          {/* Compact Weather Selector for Mobile */}
-          <div className="flex md:hidden items-center gap-0.5 bg-white/85 backdrop-blur-md px-1.5 py-1 rounded-2xl border border-[#EDE6DC] shadow-cozy-sm text-xs">
-            {(['clear', 'rain', 'mist', 'autumn'] as ScenicWeather[]).map((w) => {
-              const icons = { clear: '☀️', rain: '🌧️', mist: '🌫️', autumn: '🍂' };
-              const titles = { clear: 'แจ่มใส', rain: 'ฝนปรอย', mist: 'หมอก', autumn: 'ใบไม้ร่วง' };
-              return (
-                <button
-                  key={w}
-                  onClick={() => handleSelectWeather(w)}
-                  className={`p-1.5 rounded-xl transition-all cursor-pointer ${
-                    weather === w ? 'bg-[#52796F] text-white scale-105 shadow-cozy-sm' : 'text-[#5A5047] hover:bg-[#FAF7F2]'
-                  }`}
-                  title={titles[w]}
-                >
-                  <span className="text-xs">{icons[w]}</span>
-                </button>
-              );
-            })}
+                  {/* FPS Battery Saver Row */}
+                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-2xl bg-[#FAF7F2] border border-[#EDE6DC]">
+                    <div>
+                      <div className="text-xs font-bold text-[#2C2621] flex items-center gap-1">
+                        <span>{targetFps === 30 ? '🔋' : '⚡'}</span>
+                        <span>เฟรมเรตแอนิเมชัน ({targetFps} FPS)</span>
+                      </div>
+                      <div className="text-[10px] text-[#8C827A]">
+                        {targetFps === 30 ? 'ประหยัดแบตและลดความร้อนเครื่อง' : 'ภาพเคลื่อนไหวลื่นไหลสูงสุด'}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleToggleFps}
+                      className={`px-3 py-1.5 rounded-xl text-[11px] font-mono font-bold transition-all cursor-pointer shrink-0 ${
+                        targetFps === 30
+                          ? 'bg-[#F5BA42] text-[#2C2621] shadow-cozy-sm'
+                          : 'bg-[#52796F] text-white shadow-cozy-sm'
+                      }`}
+                    >
+                      {targetFps}fps
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Right: Quick Toggles (Zen Mode / Sound / Ducking / FPS / Giant HUD / Close) */}
+        {/* Right: Essential Quick Actions (Connection / Zen / Sound / Goshuin / Postcard / HUD / Fullscreen / Close) */}
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
           {/* Connection / Standalone Manual Status Pill */}
           <div 
@@ -4021,62 +6106,16 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
             )}
           </div>
 
-          {/* Ticket 2.2: Audio Ducking Quick Toggle for Spotify / Podcast */}
-          {ambientSoundEnabled && (
-            <button
-              type="button"
-              onClick={handleToggleAudioDucking}
-              className={`px-2.5 py-1.5 rounded-2xl text-xs font-semibold flex items-center gap-1.5 backdrop-blur-md border transition-all cursor-pointer shadow-cozy-sm active:scale-95 ${
-                ambientDucked
-                  ? 'bg-[#EBF5FB] text-[#2980B9] border-[#A9CCE3] shadow-cozy-sm ring-1 ring-[#5DADE2]'
-                  : 'bg-white/85 text-[#5A5047] border-[#EDE6DC] hover:bg-white'
-              }`}
-              title={ambientDucked ? 'โหมดหรี่เสียงธรรมชาติเปิดอยู่ (เหมาะสำหรับเปิดเพลง/Spotify) • คลิกเพื่อคืนระดับเสียงปกติ' : 'คลิกเพื่อหรี่เสียงธรรมชาติลง 75% (ฟังเพลงหรือ Podcast ใน Spotify ควบคู่)'}
-            >
-              <span>🎧</span>
-              <span className="hidden xl:inline">{ambientDucked ? 'หรี่เสียงเพลง' : 'เปิดเพลง'}</span>
-            </button>
-          )}
-
-          {/* Ticket 2.1: 30fps / 60fps Battery Saver Toggle */}
-          <button
-            type="button"
-            onClick={handleToggleFps}
-            className={`px-2.5 py-1.5 rounded-2xl text-xs font-semibold flex items-center gap-1.5 backdrop-blur-md border transition-all cursor-pointer shadow-cozy-sm active:scale-95 ${
-              targetFps === 30
-                ? 'bg-[#FEF9E7] text-[#B7950B] border-[#F9E79F] shadow-cozy-sm ring-1 ring-[#F5BA42]'
-                : 'bg-white/85 text-[#5A5047] border-[#EDE6DC] hover:bg-white'
-            }`}
-            title={targetFps === 30 ? 'โหมด 30 FPS ถนอมแบตเตอรี่ & ลดความร้อน • คลิกเพื่อสลับเป็น 60 FPS ลื่นไหล' : 'โหมด 60 FPS ลื่นไหล • คลิกเพื่อสลับเป็น 30 FPS ถนอมแบตเตอรี่'}
-          >
-            <span>{targetFps === 30 ? '🔋' : '⚡'}</span>
-            <span className="font-mono text-[11px] font-bold">{targetFps}fps</span>
-          </button>
-
-          {/* Ticket 3.3: Auto-Incline Mountain Elevation Sync Toggle */}
-          <button
-            type="button"
-            onClick={handleToggleAutoIncline}
-            className={`px-2.5 py-1.5 rounded-2xl text-xs font-semibold flex items-center gap-1.5 backdrop-blur-md border transition-all cursor-pointer shadow-cozy-sm active:scale-95 ${
-              autoInclineEnabled
-                ? 'bg-[#EBF5FB] text-[#2980B9] border-[#A9CCE3] shadow-cozy-sm ring-1 ring-[#5DADE2]'
-                : 'bg-white/85 text-[#5A5047] border-[#EDE6DC] hover:bg-white'
-            }`}
-            title={autoInclineEnabled ? 'ระบบไต่เขาตามวิว (Auto-Incline) เปิดอยู่ พร้อมเตือนล่วงหน้า 5 วินาที • คลิกเพื่อปิด' : 'คลิกเพื่อเปิดระบบไต่เขาตามวิว (Auto-Incline Simulation) พร้อมระบบความปลอดภัยเตือนล่วงหน้า 5 วินาที'}
-          >
-            <span>⛰️</span>
-            <span className="hidden xl:inline">{autoInclineEnabled ? 'ไต่เขาตามวิว' : 'ความชันคงที่'}</span>
-          </button>
-
           {/* Zen Minimal Mode Toggle */}
           <button
-            onClick={() => setZenMode(!zenMode)}
+            type="button"
+            onClick={handleToggleZenMode}
             className={`px-3 py-1.5 rounded-2xl text-xs font-semibold flex items-center gap-1.5 backdrop-blur-md border transition-all cursor-pointer shadow-cozy-sm active:scale-95 ${
               zenMode
                 ? 'bg-[#52796F] text-white border-[#52796F]'
                 : 'bg-white/85 text-[#5A5047] border-[#EDE6DC] hover:bg-white'
             }`}
-            title={zenMode ? 'แสดงข้อมูลทั้งหมด' : 'ซ่อนปุ่ม เปิดโหมดเซ็นดูวิวเพลินๆ'}
+            title={zenMode ? 'แสดงข้อมูลทั้งหมด' : 'ซ่อนแผงควบคุม เปิดโหมดเซ็นดูวิวเต็มตา'}
           >
             {zenMode ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
             <span className="hidden md:inline">{zenMode ? 'แสดง HUD' : 'โหมดเซ็น'}</span>
@@ -4085,7 +6124,8 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
           {/* Sound Controls & Flow State Audio Menu (Phase 3) */}
           <div className="relative">
             <button
-              onClick={() => setShowSoundMenu(!showSoundMenu)}
+              type="button"
+              onClick={() => toggleTopMenu('sound')}
               className={`px-3 py-1.5 rounded-2xl text-xs font-semibold flex items-center gap-1.5 backdrop-blur-md border transition-all cursor-pointer shadow-cozy-sm ${
                 ambientSoundEnabled || soundEnabled
                   ? 'bg-white/90 text-[#3B664E] border-[#CDE0D3] hover:bg-white'
@@ -4104,22 +6144,15 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
                 {ambientSoundEnabled ? 'เสียงธรรมชาติ' : soundEnabled ? 'เสียงก้าวเท้า' : 'ปิดเสียง'}
               </span>
               {ambientSoundEnabled && (
-                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-[#EAF2EC] text-[#3B664E]">
-                  {Math.round(ambientVolume * 100)}%
+                <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md bg-[#EAF2EC] text-[#3B664E] flex items-center gap-0.5">
+                  {ambientDucked && <span>🎧</span>}
+                  <span>{Math.round(ambientVolume * 100)}%</span>
                 </span>
               )}
             </button>
 
-            {/* Backdrop click-away dismissal */}
-            {showSoundMenu && (
-              <div 
-                className="fixed inset-0 z-40" 
-                onClick={() => setShowSoundMenu(false)} 
-              />
-            )}
-
             {/* Frosted Cozy Sound Popover Menu */}
-            {showSoundMenu && (
+            {activeTopMenu === 'sound' && (
               <div className="absolute right-0 top-full mt-2 w-72 p-3.5 rounded-3xl bg-white/95 backdrop-blur-lg border border-[#EDE6DC] shadow-cozy-lg z-50 animate-in fade-in zoom-in-95 duration-150 space-y-3.5 text-[#2C2621]">
                 {/* Header */}
                 <div className="flex items-center justify-between pb-2 border-b border-[#F0EAE1]">
@@ -4128,7 +6161,8 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
                     <span>เสียงและบรรยากาศ (Flow State)</span>
                   </div>
                   <button 
-                    onClick={() => setShowSoundMenu(false)}
+                    type="button"
+                    onClick={() => setActiveTopMenu(null)}
                     className="text-[#8C827A] hover:text-[#2C2621] text-xs font-bold cursor-pointer px-1"
                   >
                     ✕
@@ -4307,38 +6341,164 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
         </div>
       </div>
 
-      {/* MILESTONE CELEBRATION TOAST BANNER */}
-      {milestoneToast && (
-        <div className="absolute top-16 left-1/2 -translate-x-1/2 z-40 px-5 py-2.5 sm:px-6 sm:py-3 rounded-3xl bg-white/95 backdrop-blur-md border-2 border-[#E3B873] shadow-cozy-lg text-[#2C2621] text-xs sm:text-sm font-bold flex items-center gap-3 animate-in zoom-in-95 duration-200">
-          <div className="w-8 h-8 rounded-2xl bg-[#FDF6EA] border border-[#F0DFBE] flex items-center justify-center text-lg animate-bounce">
-            🎉
-          </div>
-          <div>
-            <div className="text-[10px] text-[#A66E22] uppercase tracking-wider font-extrabold flex items-center gap-1">
-              <Sparkles className="w-3 h-3 text-[#B67A28]" />
-              <span>พิชิตหลักกิโลเมตร!</span>
+      {/* UNIFIED TOP-CENTER BANNER QUEUE (Priority: stage > omiyage > milestone > info, paused during inclineWarning) */}
+      {activeBanner && (
+        activeBanner.kind === 'stage' ? (
+          <div
+            className="fixed top-16 sm:top-20 left-1/2 -translate-x-1/2 z-40 pointer-events-auto cursor-pointer animate-in fade-in slide-in-from-top-4 duration-300 max-w-[92vw] sm:max-w-md select-none"
+            onClick={() => {
+              setShowGoshuinModal(true);
+              dismissBanner(activeBanner.id);
+            }}
+            title="คลิกเพื่อเปิดสมุดสะสมตราประทับ (Goshuincho)"
+          >
+            <div className="relative flex items-center gap-3.5 px-4 py-3 rounded-3xl bg-[#FAF7F2]/95 backdrop-blur-xl border-2 border-[#D4AF37] shadow-2xl text-[#2C2621] overflow-hidden">
+              {activeBanner.accent && (
+                <div
+                  className="absolute inset-0 opacity-10 pointer-events-none"
+                  style={{ backgroundColor: activeBanner.accent }}
+                />
+              )}
+              {activeBanner.stampSrc && (
+                <div className="relative shrink-0 w-14 h-14 sm:w-16 sm:h-16 rounded-full border border-[#E2D9CC] bg-[#FAF7F2] flex items-center justify-center shadow-md rotate-[-4deg] p-0.5">
+                  <img
+                    src={activeBanner.stampSrc}
+                    alt={activeBanner.title}
+                    className="w-full h-full object-contain filter drop-shadow-sm"
+                  />
+                  <span className="absolute -bottom-0.5 -right-0.5 text-[8px] font-black px-1 rounded bg-[#C44536] text-white shadow-sm">
+                    済
+                  </span>
+                </div>
+              )}
+              <div className="flex-1 min-w-0">
+                {activeBanner.kicker && (
+                  <div className="text-[10px] sm:text-[11px] font-black tracking-wider uppercase text-[#C44536]">
+                    {activeBanner.kicker}
+                  </div>
+                )}
+                <h3 className="text-sm sm:text-base font-black text-[#2C2621] truncate">
+                  {activeBanner.title}
+                </h3>
+                {activeBanner.subtitle && (
+                  <p className="text-[11px] text-[#7A6E65] line-clamp-2 leading-tight">
+                    {activeBanner.subtitle}
+                  </p>
+                )}
+              </div>
             </div>
-            <div className="text-xs sm:text-sm font-black text-[#3B664E]">
-              {milestoneToast}
-            </div>
           </div>
-        </div>
+        ) : (
+          <div
+            onClick={() => {
+              if (activeBanner.kind === 'omiyage') {
+                setShowGoshuinModal(true);
+              } else if (activeBanner.kind === 'checkpoint' && activeBanner.checkpointId) {
+                const matchedCp = SCENIC_CHECKPOINTS.find((c) => c.id === activeBanner.checkpointId);
+                if (matchedCp) setSelectedCheckpointModal(matchedCp);
+              }
+              dismissBanner(activeBanner.id);
+            }}
+            className={`fixed top-16 sm:top-20 left-1/2 -translate-x-1/2 z-40 pointer-events-auto cursor-pointer max-w-[92vw] sm:max-w-md select-none animate-in fade-in zoom-in-95 duration-200 ${
+              activeBanner.kind === 'info'
+                ? 'px-4 py-2 rounded-2xl bg-[#EAF2EC]/95 backdrop-blur-md border border-[#52796F] shadow-cozy-md text-[#3B664E] text-xs font-bold flex items-center gap-2'
+                : activeBanner.kind === 'checkpoint'
+                  ? 'px-3.5 py-2.5 sm:px-4 sm:py-3 rounded-3xl bg-[#FAF7F2]/95 backdrop-blur-xl border-2 border-[#52796F] shadow-2xl text-[#2C2621] text-xs sm:text-sm font-bold flex items-center gap-3'
+                  : 'px-4 py-2.5 sm:px-5 sm:py-3 rounded-3xl bg-white/95 backdrop-blur-md border-2 border-[#E3B873] shadow-cozy-lg text-[#2C2621] text-xs sm:text-sm font-bold flex items-center gap-3'
+            }`}
+            title={
+              activeBanner.kind === 'checkpoint'
+                ? 'แตะเพื่อเปิดการ์ดโพลารอยด์ & รายละเอียดจุดเช็คพอยต์'
+                : activeBanner.kind === 'omiyage'
+                  ? 'คลิกเพื่อดูสมุดสะสมของที่ระลึก'
+                  : 'คลิกเพื่อปิดแจ้งเตือน'
+            }
+          >
+            {activeBanner.kind === 'info' ? (
+              <>
+                <span className="text-sm">{activeBanner.emoji || '✓'}</span>
+                <span className="truncate">{activeBanner.title}</span>
+              </>
+            ) : activeBanner.kind === 'checkpoint' ? (
+              <>
+                <div className="w-12 h-12 shrink-0 rounded-2xl bg-white border border-[#D9CEBE] p-1 shadow-sm flex items-center justify-center overflow-hidden">
+                  {activeBanner.imageSrc ? (
+                    <img
+                      src={activeBanner.imageSrc}
+                      alt={activeBanner.title}
+                      className="w-full h-full object-contain"
+                      style={{ imageRendering: 'pixelated' }}
+                    />
+                  ) : (
+                    <span className="text-xl">{activeBanner.emoji || '📍'}</span>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1">
+                  {activeBanner.kicker && (
+                    <div className="text-[10px] text-[#3B664E] uppercase tracking-wider font-extrabold flex items-center gap-1">
+                      <Sparkles className="w-3 h-3 text-[#52796F] shrink-0" />
+                      <span className="truncate">{activeBanner.kicker}</span>
+                    </div>
+                  )}
+                  <div className="text-xs sm:text-sm font-black text-[#2C2621] truncate">
+                    {activeBanner.title}
+                  </div>
+                  {activeBanner.subtitle && (
+                    <div className="text-[11px] text-[#6E645B] truncate">
+                      {activeBanner.subtitle}
+                    </div>
+                  )}
+                </div>
+                <span className="px-2 py-1 rounded-xl bg-[#EAF4F1] border border-[#B8D8D0] text-[10px] font-black text-[#2D523E] shrink-0 hidden sm:inline">
+                  ดูโพลารอยด์
+                </span>
+              </>
+            ) : (
+              <>
+                <div className="w-8 h-8 shrink-0 rounded-2xl bg-[#FDF6EA] border border-[#F0DFBE] flex items-center justify-center text-lg">
+                  {activeBanner.emoji || (activeBanner.kind === 'omiyage' ? '🎁' : '🎉')}
+                </div>
+                <div className="min-w-0">
+                  {activeBanner.kicker && (
+                    <div className="text-[10px] text-[#A66E22] uppercase tracking-wider font-extrabold flex items-center gap-1">
+                      <Sparkles className="w-3 h-3 text-[#B67A28] shrink-0" />
+                      <span className="truncate">{activeBanner.kicker}</span>
+                    </div>
+                  )}
+                  <div className={`text-xs sm:text-sm font-black truncate ${
+                    activeBanner.kind === 'milestone' ? 'text-[#3B664E]' : 'text-[#2C2621]'
+                  }`}>
+                    {activeBanner.title}
+                  </div>
+                  {activeBanner.subtitle && (
+                    <div className="text-[11px] text-[#7A6E65] truncate">
+                      {activeBanner.subtitle}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )
       )}
 
-      {/* CENTER HUD: TELEMETRY PILLS (Hidden or minimized in Zen Mode, Responsive Grid) */}
-      <div className={`relative z-10 mx-auto max-w-4xl w-full px-2 sm:px-4 pt-1 sm:pt-2 transition-all duration-300 pointer-events-none ${
-        zenMode ? 'opacity-40 hover:opacity-100' : 'opacity-100'
+      {/* CENTER HUD: TELEMETRY PILLS (Hidden cleanly in Zen Mode, Responsive Grid) */}
+      <div className={`relative z-10 mx-auto max-w-5xl w-full px-2 sm:px-4 pt-1 sm:pt-2 transition-all duration-300 pointer-events-none ${
+        zenMode ? 'opacity-0 -translate-y-3' : 'opacity-100 translate-y-0'
       }`}>
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-2 sm:gap-3 pointer-events-auto">
+        <div className={`grid grid-cols-2 md:grid-cols-5 gap-2 sm:gap-3 ${zenMode ? 'pointer-events-none' : 'pointer-events-auto'}`}>
           {/* SPEED PILL */}
           <div className="bg-white/85 backdrop-blur-md rounded-2xl p-2.5 sm:p-3 border border-[#EDE6DC] shadow-cozy-sm flex items-center justify-between">
             <div>
               <div className="text-[10px] uppercase font-bold text-[#8C827A] flex items-center gap-1">
                 <Gauge className="w-3 h-3 text-[#52796F]" />
                 <span>ความเร็ว</span>
+                {isDemoSpeedActive && (
+                  <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 text-[8px] font-black tracking-wider">DEMO</span>
+                )}
               </div>
               <div className="text-xl sm:text-2xl font-black text-[#2C2621] digital-number">
-                {metrics.speedKmh.toFixed(1)} <span className="text-xs font-normal text-[#8C827A]">km/h</span>
+                {effectiveSpeedKmh.toFixed(1)} <span className="text-xs font-normal text-[#8C827A]">km/h</span>
               </div>
             </div>
             <div className="text-right text-[11px] text-[#52796F] font-mono">
@@ -4368,13 +6528,35 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
               <div className="text-[10px] uppercase font-bold text-[#8C827A] flex items-center gap-1">
                 <MapPin className="w-3 h-3 text-[#3B664E]" />
                 <span>ระยะทาง</span>
+                {isDemoDistActive && (
+                  <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 text-[8px] font-black tracking-wider">DEMO</span>
+                )}
               </div>
               <div className="text-xl sm:text-2xl font-black text-[#2C2621] digital-number">
                 {distanceKm} <span className="text-xs font-normal text-[#8C827A]">km</span>
               </div>
             </div>
             <div className="text-right text-[11px] text-[#8C827A] font-mono">
-              {Math.round(metrics.distanceMeters)}m
+              {Math.round(displayDistanceMeters)}m
+            </div>
+          </div>
+
+          {/* ESTIMATED STEPS PILL */}
+          <div className="bg-white/85 backdrop-blur-md rounded-2xl p-2.5 sm:p-3 border border-[#EDE6DC] shadow-cozy-sm flex items-center justify-between">
+            <div>
+              <div className="text-[10px] uppercase font-bold text-[#8C827A] flex items-center gap-1">
+                <Footprints className="w-3 h-3 text-[#B67A28]" />
+                <span>จำนวนก้าว</span>
+                {isDemoDistActive && (
+                  <span className="px-1 py-0.2 rounded bg-amber-100 text-amber-800 text-[8px] font-black tracking-wider">DEMO</span>
+                )}
+              </div>
+              <div className="text-xl sm:text-2xl font-black text-[#2C2621] digital-number">
+                {displayEstimatedSteps.toLocaleString()} <span className="text-xs font-normal text-[#8C827A]">ก้าว</span>
+              </div>
+            </div>
+            <div className="text-right text-[10px] text-[#B67A28] font-mono font-bold">
+              Est.
             </div>
           </div>
 
@@ -4401,10 +6583,10 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
       </div>
 
       {/* MINI JOURNEY PROGRESS BAR CARD (Phase 1) */}
-      <div className={`relative z-10 mx-auto max-w-4xl w-full px-4 pt-2 transition-all duration-300 pointer-events-none ${
+      <div className={`relative z-10 shrink-0 mx-auto max-w-4xl w-full px-4 pt-1.5 transition-all duration-300 pointer-events-none ${
         zenMode ? 'opacity-0 -translate-y-2' : 'opacity-100 translate-y-0'
       }`}>
-        <div className="bg-white/85 backdrop-blur-md rounded-2xl px-3.5 py-2 sm:px-4 sm:py-2.5 border border-[#EDE6DC] shadow-cozy-sm pointer-events-auto">
+        <div className={`bg-white/85 backdrop-blur-md rounded-2xl px-3.5 py-2 sm:px-4 sm:py-2.5 border border-[#EDE6DC] shadow-cozy-sm ${zenMode ? 'pointer-events-none' : 'pointer-events-auto'}`}>
           {/* Top Info Row */}
           <div className="flex items-center justify-between text-xs mb-1.5 font-bold text-[#2C2621]">
             <div className="flex items-center gap-2 flex-wrap">
@@ -4415,6 +6597,47 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
                   <Mountain className="w-2.5 h-2.5 text-[#C46849]" />
                   <span>ชัน +{metrics.inclineLevel} (+{(metrics.inclineLevel * 0.8).toFixed(1)}%)</span>
                 </span>
+              )}
+
+              {/* Upcoming Terrain Climb Preview Pill (Phase 4) */}
+              {nextClimb && metersToNextClimb !== null && (
+                <div
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-[10px] font-bold shadow-cozy-sm ${
+                    metersToNextClimb <= 150
+                      ? 'bg-[#FDF2E9] text-[#B85737] border-[#F4C7AE]'
+                      : 'bg-[#F5EFE6] text-[#5A5047] border-[#E3DACD]'
+                  }`}
+                  title={`เนินถัดไป: ${nextClimb.name} ที่ ${(nextClimb.atDistanceM / 1000).toFixed(1)} km (ปรับชัน +${nextClimb.incline})`}
+                >
+                  <span>⛰️</span>
+                  <span>
+                    เนินหน้า {metersToNextClimb >= 1000 ? `${(metersToNextClimb / 1000).toFixed(1)} km` : `${metersToNextClimb} m`}
+                  </span>
+                  <span className="font-mono font-black">• +{nextClimb.incline}</span>
+                </div>
+              )}
+
+              {/* Phase 12 & 13: Interactive Next Checkpoint & Aid Station Preview Pill */}
+              {nextCheckpointInfo && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (soundEnabled) audioCoach.playButtonTapSound();
+                    setSelectedCheckpointModal(nextCheckpointInfo.checkpoint);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-[#EAF4F1] hover:bg-[#DCECE6] text-[#2D523E] border border-[#B8D8D0] text-[10px] font-bold shadow-cozy-sm cursor-pointer transition-all active:scale-95"
+                  title={`แตะเพื่อเปิดการ์ดโพลารอยด์จุดถัดไป (${nextCheckpointInfo.checkpoint.km.toFixed(1)} km): ${nextCheckpointInfo.checkpoint.label}`}
+                >
+                  <span>{nextCheckpointInfo.checkpoint.icon}</span>
+                  <span className="truncate max-w-[130px] sm:max-w-[180px]">
+                    {nextCheckpointInfo.checkpoint.label}
+                  </span>
+                  <span className="font-mono font-black text-[#3B664E]">
+                    • อีก {nextCheckpointInfo.metersRemaining >= 1000
+                      ? `${(nextCheckpointInfo.metersRemaining / 1000).toFixed(1)} km`
+                      : `${nextCheckpointInfo.metersRemaining} m`}
+                  </span>
+                </button>
               )}
 
               {/* Ghost Pacer Toggle & Speed Pill (Phase 4) */}
@@ -4478,31 +6701,69 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
           </div>
 
           {/* The Progress Bar Track */}
-          <div className="relative h-2 sm:h-2.5 w-full bg-[#EAE3D9] rounded-full overflow-visible flex items-center my-1.5">
+          <div className="relative h-2 sm:h-2.5 w-full bg-[#EAE3D9] rounded-full overflow-visible flex items-center mt-2 mb-2.5">
             {/* Filled Progress Gradient */}
             <div 
               className="h-full rounded-full bg-gradient-to-r from-[#659B7D] via-[#52796F] to-[#3B664E] transition-all duration-300"
               style={{ width: `${progressPercent}%` }}
             />
 
-            {/* Landmark Pins */}
-            {landmarkPins.map((lm, idx) => {
+            {/* Landmark Pins (Phase 12 & 13: Interactive Clickable Checkpoints -> Polaroid Card) */}
+            {landmarkPins.map((lm) => {
               const isPassed = currentKm >= lm.km;
-              const posPercent = (lm.km / targetKm) * 100;
+              const isNextTarget = nextCheckpointInfo?.checkpoint.id === lm.id;
+              const posPercent = (lm.km / routeTrackMaxKm) * 100;
               if (posPercent > 100) return null;
               return (
-                <div 
-                  key={idx}
-                  className="absolute -top-1 sm:-top-1.5 -translate-x-1/2 flex flex-col items-center group cursor-pointer z-10"
+                <button
+                  type="button"
+                  key={lm.id}
+                  onClick={() => {
+                    if (soundEnabled) audioCoach.playButtonTapSound();
+                    if (lm.checkpoint) {
+                      setSelectedCheckpointModal(lm.checkpoint);
+                    }
+                  }}
+                  className="absolute -top-2 sm:-top-2.5 -translate-x-1/2 p-1 flex flex-col items-center group cursor-pointer z-10 focus:outline-none"
                   style={{ left: `${posPercent}%` }}
-                  title={`${lm.label} (${lm.km} km)`}
+                  title={`แตะเพื่อเปิดโพลารอยด์: ${lm.label} (${lm.km.toFixed(1)} km) • ${lm.treatEmoji} ${lm.treatName}`}
                 >
-                  <div className={`w-3.5 h-3.5 sm:w-4 sm:h-4 rounded-full flex items-center justify-center text-[9px] sm:text-[10px] shadow-cozy-sm border transition-all ${
-                    isPassed 
-                      ? 'bg-[#EAF2EC] border-[#52796F] text-[#3B664E] scale-110' 
-                      : 'bg-white border-[#EDE6DC] text-[#8C827A] opacity-70'
-                  }`}>
+                  <div
+                    className={`w-4.5 h-4.5 sm:w-5 sm:h-5 rounded-full flex items-center justify-center text-[10px] sm:text-[11px] shadow-cozy-sm border transition-all ${
+                      isPassed
+                        ? 'bg-[#EAF2EC] border-[#52796F] text-[#3B664E] scale-110 ring-1 ring-[#52796F]/50 group-hover:scale-125'
+                        : isNextTarget
+                          ? 'bg-[#FEF6E7] border-[#D97706] text-[#9A5B13] scale-110 ring-2 ring-[#F5BA42]/60 group-hover:scale-125'
+                          : 'bg-white border-[#D9CEBE] text-[#8C827A] opacity-90 group-hover:scale-125 group-hover:opacity-100 group-hover:border-[#52796F]'
+                    }`}
+                  >
                     {lm.icon}
+                  </div>
+                </button>
+              );
+            })}
+
+            {/* Terrain Elevation Climb Pins (Phase 4) */}
+            {TERRAIN_PROFILE.map((seg) => {
+              const segKm = seg.atDistanceM / 1000;
+              const posPercent = (segKm / routeTrackMaxKm) * 100;
+              if (posPercent > 100) return null;
+              const isPassed = displayDistanceMeters >= seg.atDistanceM;
+              return (
+                <div
+                  key={`climb-${seg.atDistanceM}`}
+                  className="absolute -bottom-2 -translate-x-1/2 z-10 pointer-events-auto"
+                  style={{ left: `${posPercent}%` }}
+                  title={`เนิน: ${seg.name} (${segKm.toFixed(1)} km • ชัน +${seg.incline})`}
+                >
+                  <div
+                    className={`px-1 rounded-full text-[8px] font-black leading-tight border shadow-sm ${
+                      isPassed
+                        ? 'bg-[#FDF2E9] text-[#B85737] border-[#F4C7AE] opacity-65'
+                        : 'bg-[#FFFDF9] text-[#C46849] border-[#E8B89E]'
+                    }`}
+                  >
+                    ▲{seg.incline}
                   </div>
                 </div>
               );
@@ -4521,157 +6782,277 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
             {pacerEnabled && (
               <div 
                 className="absolute -top-3.5 sm:-top-4 -translate-x-1/2 flex items-center justify-center w-5 h-5 sm:w-6 sm:h-6 rounded-full bg-[#EBF5FB] border-2 border-[#5DADE2] shadow-cozy transition-all duration-300 pointer-events-none z-15"
-                style={{ left: `${Math.min(100, Math.max(0, ((animStateRef.current.pacerDistance / 1000) / targetKm) * 100))}%` }}
+                style={{ left: `${Math.min(100, Math.max(0, ((Math.max(0, displayDistanceMeters - pacerDeltaDisplay) / 1000) / routeTrackMaxKm) * 100))}%` }}
                 title={`Ghost Pacer (${pacerSpeed.toFixed(1)} km/h)`}
               >
                 <span className="text-xs">👻</span>
               </div>
             )}
           </div>
+
+          {/* 4-City Route Progress Strip (Phase 4 + Phase 12 Stage Checkpoints) */}
+          <div className="grid grid-cols-4 gap-1 sm:gap-1.5 pt-1">
+            {CITY_ROUTE_STOPS.map((stop) => {
+              const segSpan = stop.endKm - stop.startKm;
+              const segFill = Math.min(100, Math.max(0, ((currentKm - stop.startKm) / segSpan) * 100));
+              const isCurrent = currentScenicStageId === stop.id;
+              const isCompleted = currentKm >= stop.endKm;
+              const stageCheckpoints = getCheckpointsByStage(stop.id);
+              return (
+                <div
+                  key={stop.id}
+                  className={`px-1.5 py-1 rounded-lg border transition-all ${
+                    isCurrent
+                      ? 'bg-[#EAF2EC] border-[#52796F] text-[#2D523E]'
+                      : isCompleted
+                      ? 'bg-[#F3EFE6] border-[#D9CEBE] text-[#5A5047]'
+                      : 'bg-[#FAF7F2]/80 border-[#EDE6DC] text-[#8C827A]'
+                  }`}
+                  title={`${stop.emoji} ${stop.label} (${stop.startKm.toFixed(1)}–${stop.endKm.toFixed(1)} km) • จุดแวะพัก: ${stageCheckpoints.map((c) => `${c.icon} ${c.label}`).join(' / ')}`}
+                >
+                  <div className="flex items-center justify-between gap-1 text-[9px] sm:text-[10px] font-bold leading-none">
+                    <span className="truncate flex items-center gap-0.5">
+                      <span>{stop.emoji}</span>
+                      <span>{stop.label}</span>
+                    </span>
+                    <span className="hidden sm:inline-flex items-center gap-0.5 text-[8px] font-mono shrink-0">
+                      {stageCheckpoints.map((cp) => (
+                        <span
+                          key={cp.id}
+                          className={currentKm >= cp.km ? 'opacity-100 scale-105' : 'opacity-45 grayscale'}
+                          title={`${cp.km.toFixed(1)} km: ${cp.label} (${cp.aidStationTreat.emoji} ${cp.aidStationTreat.name})`}
+                        >
+                          {cp.icon}
+                        </span>
+                      ))}
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1 w-full rounded-full bg-white/80 overflow-hidden">
+                    <div
+                      className={`h-full rounded-full transition-all duration-300 ${
+                        isCompleted ? 'bg-[#3B664E]' : isCurrent ? 'bg-[#52796F]' : 'bg-[#D7CEC1]'
+                      }`}
+                      style={{ width: `${segFill}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
         </div>
       </div>
 
       {/* SPACER FOR VIEWING SCENERY */}
-      <div className="flex-1" />
+      <div className="flex-1 min-h-0" />
 
-      {/* BOTTOM QUICK TREADMILL CONTROLS BAR (Collapsible in Zen Mode, Runner Ergonomic >= 56px Hit Area) */}
-      <div className={`relative z-20 max-w-4xl w-full mx-auto p-2 sm:p-4 mb-2 transition-all duration-300 ${
-        zenMode ? 'opacity-0 translate-y-6 pointer-events-none' : 'opacity-100 translate-y-0'
-      }`}>
-        <div className="bg-white/95 backdrop-blur-xl rounded-3xl p-3 sm:p-4 border-2 border-[#EAE3D9] shadow-cozy-xl space-y-3">
-          
-          {/* Main Controls Row: Start/Stop, Speed Stepper, Incline Stepper */}
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            {/* Start / Stop Belt */}
-            {isRunning ? (
-              <button
-                type="button"
-                onClick={onStop}
-                className="flex-1 sm:flex-initial h-14 sm:h-16 px-6 sm:px-8 rounded-2xl sm:rounded-3xl bg-rose-50 hover:bg-rose-100 text-rose-700 border-2 border-rose-300 font-black text-sm sm:text-base flex items-center justify-center gap-2.5 cursor-pointer active:scale-95 transition-all shadow-cozy-md select-none"
-              >
-                <Square className="w-5 h-5 fill-current" />
-                <span>หยุดสายพาน (Stop)</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onStart(targetSpeed)}
-                className="flex-1 sm:flex-initial h-14 sm:h-16 px-6 sm:px-8 rounded-2xl sm:rounded-3xl bg-[#3B664E] hover:bg-[#2C4F3B] text-white border-2 border-[#2C4F3B] font-black text-sm sm:text-base flex items-center justify-center gap-2.5 cursor-pointer active:scale-95 transition-all shadow-cozy-lg select-none"
-              >
-                <Play className="w-5 h-5 fill-current" />
-                <span>เริ่มเดิน ({targetSpeed.toFixed(1)} km/h)</span>
-              </button>
-            )}
-
-            {/* Quick Speed Stepper (Large Touch Targets >= 56px) */}
-            <div className="flex items-center gap-1 sm:gap-1.5 bg-[#FAF7F2] p-1.5 sm:p-2 rounded-2xl sm:rounded-3xl border border-[#EDE6DC] shadow-inner">
-              <span className="text-[11px] font-black uppercase text-[#8C827A] px-1 hidden md:inline">
-                สปีด:
-              </span>
-              <button
-                type="button"
-                onClick={() => handleAdjustSpeed(-0.5)}
-                className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl sm:rounded-2xl bg-white hover:bg-[#F3EFE6] text-xs sm:text-sm font-black text-[#443830] border-2 border-[#E5DDD0] shadow-sm flex items-center justify-center cursor-pointer active:scale-90 transition-all select-none"
-                title="ลดความเร็ว 0.5 km/h"
-              >
-                -0.5
-              </button>
-              <button
-                type="button"
-                onClick={() => handleAdjustSpeed(-0.1)}
-                className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl sm:rounded-2xl bg-white hover:bg-[#F3EFE6] text-xs sm:text-sm font-black text-[#443830] border-2 border-[#E5DDD0] shadow-sm flex items-center justify-center cursor-pointer active:scale-90 transition-all select-none"
-                title="ลดความเร็ว 0.1 km/h"
-              >
-                -0.1
-              </button>
-              <div className="min-w-[64px] sm:min-w-[76px] text-center px-1">
-                <div className="font-mono font-black text-base sm:text-xl text-[#2C2621] leading-none">
-                  {targetSpeed.toFixed(1)}
-                </div>
-                <div className="text-[9px] uppercase font-bold text-[#8C827A] mt-0.5">
-                  km/h
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => handleAdjustSpeed(+0.1)}
-                className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl sm:rounded-2xl bg-white hover:bg-[#F3EFE6] text-xs sm:text-sm font-black text-[#443830] border-2 border-[#E5DDD0] shadow-sm flex items-center justify-center cursor-pointer active:scale-90 transition-all select-none"
-                title="เพิ่มความเร็ว 0.1 km/h"
-              >
-                +0.1
-              </button>
-              <button
-                type="button"
-                onClick={() => handleAdjustSpeed(+0.5)}
-                className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl sm:rounded-2xl bg-white hover:bg-[#F3EFE6] text-xs sm:text-sm font-black text-[#443830] border-2 border-[#E5DDD0] shadow-sm flex items-center justify-center cursor-pointer active:scale-90 transition-all select-none"
-                title="เพิ่มความเร็ว 0.5 km/h"
-              >
-                +0.5
-              </button>
-            </div>
-
-            {/* Quick Incline Stepper (Large Touch Targets >= 56px) */}
-            <div className="flex items-center gap-1 sm:gap-1.5 bg-[#FAF7F2] p-1.5 sm:p-2 rounded-2xl sm:rounded-3xl border border-[#EDE6DC] shadow-inner">
-              <span className="text-[11px] font-black uppercase text-[#8C827A] px-1 hidden md:inline">
-                ชัน:
-              </span>
-              <button
-                type="button"
-                onClick={() => handleAdjustIncline(-1)}
-                disabled={targetIncline <= 0}
-                className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl sm:rounded-2xl bg-white hover:bg-[#F3EFE6] text-sm sm:text-base font-black text-[#443830] border-2 border-[#E5DDD0] shadow-sm flex items-center justify-center cursor-pointer active:scale-90 transition-all select-none disabled:opacity-30 disabled:pointer-events-none"
-                title="ลดความชัน 1 ระดับ"
-              >
-                -1
-              </button>
-              <div className="min-w-[44px] sm:min-w-[54px] text-center px-1">
-                <div className="font-mono font-black text-base sm:text-xl text-[#C46849] leading-none">
-                  {targetIncline}
-                </div>
-                <div className="text-[9px] uppercase font-bold text-[#8C827A] mt-0.5">
-                  level
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => handleAdjustIncline(+1)}
-                disabled={targetIncline >= 20}
-                className="w-12 h-12 sm:w-14 sm:h-14 rounded-xl sm:rounded-2xl bg-white hover:bg-[#F3EFE6] text-sm sm:text-base font-black text-[#443830] border-2 border-[#E5DDD0] shadow-sm flex items-center justify-center cursor-pointer active:scale-90 transition-all select-none disabled:opacity-30 disabled:pointer-events-none"
-                title="เพิ่มความชัน 1 ระดับ"
-              >
-                +1
-              </button>
-            </div>
-          </div>
-
-          {/* Quick Favorite Speed Preset Buttons (Enlarged for Runners) */}
-          <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#F0EBE1]">
-            <div className="flex items-center gap-1.5">
-              <span className="text-xs font-bold text-[#8C827A] hidden sm:inline">ทางลัดสปีด:</span>
-            </div>
-            <div className="flex items-center gap-2 overflow-x-auto w-full sm:w-auto pb-0.5">
-              {(activeProfile?.favoriteSpeeds || [3.0, 4.5, 6.0, 8.0]).map((spd) => (
+      {/* BOTTOM QUICK TREADMILL COCKPIT DOCK (Collapsible in Zen Mode, Grouped Speed • Start/Stop • Incline) */}
+      <div
+        className={`relative z-20 shrink-0 max-w-[920px] w-full mx-auto px-2 sm:px-4 pb-3 sm:pb-4 transition-all duration-300 ${
+          zenMode ? 'opacity-0 translate-y-6 pointer-events-none' : 'opacity-100 translate-y-0'
+        }`}
+      >
+        <div className="bg-[#FAF7F2]/92 backdrop-blur-xl rounded-3xl p-2 border border-[#E5DDD0] shadow-cozy-xl">
+          <div className="grid grid-cols-1 md:grid-cols-[1.35fr_172px_1fr] items-stretch gap-2">
+            {/* LEFT POD: SPEED CONTROL & QUICK PRESETS */}
+            <div className="bg-white/95 rounded-2xl p-2 border border-[#EAE3D7] shadow-sm flex flex-col justify-between gap-1.5">
+              <div className="flex items-center gap-1 sm:gap-1.5">
                 <button
-                  key={spd}
                   type="button"
-                  onClick={() => handleDirectSpeed(spd)}
-                  className={`h-11 sm:h-12 min-w-[54px] sm:min-w-[62px] px-3.5 rounded-xl sm:rounded-2xl font-black font-mono text-xs sm:text-sm transition-all cursor-pointer border-2 active:scale-95 shadow-sm ${
-                    Math.abs(metrics.speedKmh - spd) < 0.1
-                      ? 'bg-[#3B664E] text-white border-[#2C4F3B] shadow-md'
-                      : 'bg-[#FAF7F2] text-[#5A5047] border-[#EDE6DC] hover:bg-[#F3EFE6]'
-                  }`}
+                  onClick={() => handleAdjustSpeed(-0.5)}
+                  className="h-11 sm:h-12 flex-1 min-w-[42px] rounded-xl bg-[#FAF7F2] hover:bg-[#EFE9DF] text-xs sm:text-sm font-black text-[#443830] border border-[#E2D9CB] shadow-xs flex items-center justify-center cursor-pointer active:scale-95 transition-all select-none"
+                  title="ลดความเร็ว 0.5 km/h"
                 >
-                  {spd.toFixed(1)}
+                  -0.5
                 </button>
-              ))}
-            </div>
-            <span className="text-[10px] text-[#8C827A] hidden lg:inline font-medium">
-              แตะที่ใดก็ได้บนภาพเพื่อสลับโหมดเซน (Zen Mode)
-            </span>
-          </div>
+                <button
+                  type="button"
+                  onClick={() => handleAdjustSpeed(-0.1)}
+                  className="h-11 sm:h-12 flex-1 min-w-[42px] rounded-xl bg-[#FAF7F2] hover:bg-[#EFE9DF] text-xs sm:text-sm font-black text-[#443830] border border-[#E2D9CB] shadow-xs flex items-center justify-center cursor-pointer active:scale-95 transition-all select-none"
+                  title="ลดความเร็ว 0.1 km/h"
+                >
+                  -0.1
+                </button>
+                <div className="min-w-[68px] sm:min-w-[78px] text-center px-1.5 shrink-0">
+                  <div className="text-[9px] font-black uppercase tracking-wider text-[#52796F]">
+                    สปีด
+                  </div>
+                  <div className="font-mono font-black text-lg sm:text-xl text-[#2C2621] leading-tight tabular-nums">
+                    {targetSpeed.toFixed(1)}
+                  </div>
+                  <div className="text-[9px] uppercase font-bold text-[#8C827A] leading-none">
+                    km/h
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleAdjustSpeed(+0.1)}
+                  className="h-11 sm:h-12 flex-1 min-w-[42px] rounded-xl bg-[#FAF7F2] hover:bg-[#EFE9DF] text-xs sm:text-sm font-black text-[#443830] border border-[#E2D9CB] shadow-xs flex items-center justify-center cursor-pointer active:scale-95 transition-all select-none"
+                  title="เพิ่มความเร็ว 0.1 km/h"
+                >
+                  +0.1
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleAdjustSpeed(+0.5)}
+                  className="h-11 sm:h-12 flex-1 min-w-[42px] rounded-xl bg-[#FAF7F2] hover:bg-[#EFE9DF] text-xs sm:text-sm font-black text-[#443830] border border-[#E2D9CB] shadow-xs flex items-center justify-center cursor-pointer active:scale-95 transition-all select-none"
+                  title="เพิ่มความเร็ว 0.5 km/h"
+                >
+                  +0.5
+                </button>
+              </div>
 
+              <div className="grid grid-cols-4 gap-1.5 pt-1 border-t border-[#F2ECE2]">
+                {favoriteSpeeds.map((spd) => (
+                  <button
+                    key={spd}
+                    type="button"
+                    onClick={() => handleDirectSpeed(spd)}
+                    className={`h-8 sm:h-9 rounded-xl font-black font-mono text-xs transition-all cursor-pointer border active:scale-95 tabular-nums ${
+                      Math.abs(metrics.speedKmh - spd) < 0.1
+                        ? 'bg-[#3B664E] text-white border-[#2C4F3B] shadow-sm'
+                        : 'bg-[#FAF7F2] text-[#5A5047] border-[#E6DDD0] hover:bg-[#EFE9DF]'
+                    }`}
+                    title={`ตั้งความเร็ว ${spd.toFixed(1)} km/h`}
+                  >
+                    {spd.toFixed(1)}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* CENTER ANCHOR: PRIMARY START / STOP ACTION */}
+            <div className="order-first md:order-none flex">
+              {isRunning ? (
+                <button
+                  type="button"
+                  onClick={onStop}
+                  className="w-full h-12 md:h-auto rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-700 border-2 border-rose-300 font-black flex md:flex-col items-center justify-center gap-2 md:gap-1.5 px-4 cursor-pointer active:scale-95 transition-all shadow-cozy-md select-none"
+                >
+                  <div className="flex items-center gap-2">
+                    <Square className="w-4 h-4 sm:w-5 sm:h-5 fill-current" />
+                    <span className="text-sm sm:text-base leading-tight">หยุดสายพาน</span>
+                  </div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-rose-600/80 md:bg-rose-100/80 md:px-2.5 md:py-0.5 md:rounded-full">
+                    Stop Belt
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onStart(targetSpeed)}
+                  className="w-full h-12 md:h-auto rounded-2xl bg-[#3B664E] hover:bg-[#2C4F3B] text-white border-2 border-[#2C4F3B] font-black flex md:flex-col items-center justify-center gap-2 md:gap-1.5 px-4 cursor-pointer active:scale-95 transition-all shadow-cozy-lg select-none"
+                >
+                  <div className="flex items-center gap-2">
+                    <Play className="w-4 h-4 sm:w-5 sm:h-5 fill-current" />
+                    <span className="text-sm sm:text-base leading-tight">เริ่มเดิน</span>
+                  </div>
+                  <span className="text-[11px] font-mono font-bold text-white/90 bg-white/15 px-2.5 py-0.5 rounded-full tabular-nums">
+                    {targetSpeed.toFixed(1)} km/h
+                  </span>
+                </button>
+              )}
+            </div>
+
+            {/* RIGHT POD: INCLINE CONTROL & QUICK PRESETS */}
+            <div className="bg-white/95 rounded-2xl p-2 border border-[#EAE3D7] shadow-sm flex flex-col justify-between gap-1.5">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => handleAdjustIncline(-1)}
+                  disabled={targetIncline <= 0}
+                  className="h-11 sm:h-12 w-13 sm:w-14 shrink-0 rounded-xl bg-[#FAF7F2] hover:bg-[#EFE9DF] text-sm sm:text-base font-black text-[#443830] border border-[#E2D9CB] shadow-xs flex items-center justify-center cursor-pointer active:scale-95 transition-all select-none disabled:opacity-30 disabled:pointer-events-none"
+                  title="ลดความชัน 1 ระดับ"
+                >
+                  -1
+                </button>
+                <div className="flex-1 text-center px-1">
+                  <div className="text-[9px] font-black uppercase tracking-wider text-[#C46849]">
+                    ⛰️ ชัน
+                  </div>
+                  <div className="font-mono font-black text-lg sm:text-xl text-[#C46849] leading-tight tabular-nums">
+                    {targetIncline}
+                  </div>
+                  <div className="text-[9px] uppercase font-bold text-[#8C827A] leading-none">
+                    level
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleAdjustIncline(+1)}
+                  disabled={targetIncline >= 20}
+                  className="h-11 sm:h-12 w-13 sm:w-14 shrink-0 rounded-xl bg-[#FAF7F2] hover:bg-[#EFE9DF] text-sm sm:text-base font-black text-[#443830] border border-[#E2D9CB] shadow-xs flex items-center justify-center cursor-pointer active:scale-95 transition-all select-none disabled:opacity-30 disabled:pointer-events-none"
+                  title="เพิ่มความชัน 1 ระดับ"
+                >
+                  +1
+                </button>
+              </div>
+
+              <div className="grid grid-cols-4 gap-1.5 pt-1 border-t border-[#F2ECE2]">
+                {favoriteInclines.map((inc, idx) => (
+                  <button
+                    key={`${inc}-${idx}`}
+                    type="button"
+                    onClick={() => handleDirectIncline(inc)}
+                    className={`h-8 sm:h-9 rounded-xl font-black font-mono text-xs transition-all cursor-pointer border active:scale-95 tabular-nums ${
+                      metrics.inclineLevel === inc
+                        ? 'bg-[#C46849] text-white border-[#9E4F34] shadow-sm'
+                        : 'bg-[#FAF7F2] text-[#5A5047] border-[#E6DDD0] hover:bg-[#FDF2E9]'
+                    }`}
+                    title={`ปรับความชันเป็นระดับ ${inc}`}
+                  >
+                    +{inc}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
         </div>
       </div>
+
+      {/* TOUCH-SAFE FLOATING ZEN MODE EXIT & SAFETY DOCK (Phase 3) */}
+      {zenMode && (
+        <div className="fixed bottom-4 sm:bottom-6 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 sm:gap-3 px-3.5 py-2 rounded-3xl bg-white/95 backdrop-blur-xl border-2 border-[#EDE6DC] shadow-cozy-xl animate-in fade-in slide-in-from-bottom-4 duration-200 max-w-[95vw]">
+          <div className="flex items-center gap-2.5 sm:gap-3 text-xs font-mono font-bold text-[#2C2621] px-1">
+            <span className="flex items-center gap-1">
+              <Gauge className="w-3.5 h-3.5 text-[#52796F]" />
+              <span>{effectiveSpeedKmh.toFixed(1)}</span>
+              <span className="text-[10px] text-[#8C827A] font-sans">km/h</span>
+            </span>
+            <span className="text-[#D7CEC3]">•</span>
+            <span>{distanceKm} <span className="text-[10px] text-[#8C827A] font-sans">km</span></span>
+            <span className="hidden sm:inline text-[#D7CEC3]">•</span>
+            <span className="hidden sm:inline-flex items-center gap-1 text-[#B67A28]">
+              <Footprints className="w-3.5 h-3.5" />
+              <span>{displayEstimatedSteps.toLocaleString()}</span>
+              <span className="text-[10px] text-[#8C827A] font-sans">ก้าว</span>
+            </span>
+            <span className="hidden sm:inline text-[#D7CEC3]">•</span>
+            <span className="hidden sm:inline text-[#5A5047]">{durationStr}</span>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleToggleZenMode}
+            className="h-10 sm:h-11 px-3.5 sm:px-4 rounded-2xl bg-[#3B664E] hover:bg-[#2C4F3B] text-white font-black text-xs sm:text-sm flex items-center gap-1.5 shadow-cozy-sm cursor-pointer active:scale-95 transition-all shrink-0"
+            title="แสดงแผงควบคุมทั้งหมด"
+          >
+            <Eye className="w-4 h-4" />
+            <span>แสดง HUD</span>
+          </button>
+
+          {isRunning && (
+            <button
+              type="button"
+              onClick={onStop}
+              className="h-10 sm:h-11 px-3.5 rounded-2xl bg-rose-50 hover:bg-rose-100 text-rose-700 border-2 border-rose-300 font-black text-xs sm:text-sm flex items-center gap-1.5 shadow-cozy-sm cursor-pointer active:scale-95 transition-all shrink-0"
+              title="หยุดสายพานทันที (Emergency Stop)"
+            >
+              <Square className="w-4 h-4 fill-current" />
+              <span>หยุด</span>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* TICKET 3.3: AUTO-INCLINE 5-SECOND ADVANCE SAFETY WARNING OVERLAY */}
       {inclineWarning && (
@@ -4737,186 +7118,58 @@ export const ScenicJourneyModal: React.FC<ScenicJourneyModalProps> = ({
         </div>
       )}
 
-      {/* CELEBRATORY STAGE TRANSITION BANNER (Phase 5) */}
-      {activeStageTransition && (
-        <div 
-          className="fixed top-20 left-1/2 -translate-x-1/2 z-50 pointer-events-auto cursor-pointer animate-in fade-in slide-in-from-top-6 duration-500 max-w-[92vw] sm:max-w-md select-none"
-          onClick={() => {
-            setShowGoshuinModal(true);
-            setActiveStageTransition(null);
-          }}
-          title="คลิกเพื่อดูสมุดสะสมตราประทับ"
-        >
-          <div className="relative flex items-center gap-3.5 px-4.5 py-3.5 rounded-3xl bg-[#FAF7F2]/95 backdrop-blur-xl border-2 border-[#D4AF37] shadow-2xl text-[#2C2621] overflow-hidden">
-            {/* Shimmer background accent */}
-            <div 
-              className="absolute inset-0 opacity-10 pointer-events-none"
-              style={{ backgroundColor: activeStageTransition.stage.accent }}
-            />
-            {/* Hanko Stamp Icon */}
-            <div className="relative shrink-0 w-14 h-14 rounded-2xl border-2 border-[#C44536] bg-[#FDF4F2] flex items-center justify-center shadow-md rotate-[-3deg] overflow-hidden p-1">
-              <img
-                src={activeStageTransition.stage.stampSrc}
-                alt={activeStageTransition.stage.name}
-                className="w-full h-full object-contain filter drop-shadow-sm"
-              />
-              <span className="absolute -bottom-1 -right-1 text-[8px] font-black px-1 rounded bg-[#C44536] text-white">
-                済
-              </span>
-            </div>
-            {/* Text info */}
-            <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-1.5 text-[10px] sm:text-[11px] font-black tracking-wider uppercase text-[#C44536]">
-                <span>🎉 ข้ามเขตสู่เมืองใหม่ • {activeStageTransition.stage.rangeKm}</span>
-              </div>
-              <h3 className="text-sm sm:text-base font-black text-[#2C2621] truncate">
-                {activeStageTransition.stage.name}
-              </h3>
-              <p className="text-[11px] text-[#7A6E65] line-clamp-2 leading-tight">
-                {activeStageTransition.stage.description}
-              </p>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* STEAM-STYLE ACHIEVEMENT TOAST NOTIFICATION (Phase 1) */}
       <ScenicAchievementToast
-        queue={achievementQueue}
+        queue={inclineWarning ? [] : achievementQueue}
         onDismiss={handleDismissAchievement}
+        positionClassName={zenMode ? 'bottom-20 right-3 sm:right-6' : 'bottom-48 sm:bottom-48 right-3 sm:right-6'}
       />
 
-      {/* GOSHUINCHO ACHIEVEMENT STAMP JOURNAL MODAL (Phase 3) */}
+      {/* INTERACTIVE CHECKPOINT POLAROID CARD MODAL (Phase 13) */}
+      <ScenicCheckpointPolaroidModal
+        checkpoint={selectedCheckpointModal}
+        currentDistanceMeters={displayDistanceMeters}
+        currentSpeedKmh={effectiveSpeedKmh}
+        sessionSplit={
+          selectedCheckpointModal
+            ? sessionCheckpointSplits[selectedCheckpointModal.id] ?? null
+            : null
+        }
+        historyRecord={
+          selectedCheckpointModal
+            ? unlockedCheckpointsHistory[selectedCheckpointModal.id] ?? null
+            : null
+        }
+        onPreviewApproach={
+          metrics.distanceMeters <= 10 ? handlePreviewApproachCheckpoint : undefined
+        }
+        onClose={() => setSelectedCheckpointModal(null)}
+        onSelectCheckpoint={(cp) => setSelectedCheckpointModal(cp)}
+      />
+
+      {/* GOSHUINCHO ACHIEVEMENT STAMP JOURNAL MODAL (Phase 3 & 15) */}
       <ScenicGoshuinModal
         isOpen={showGoshuinModal}
         onClose={() => setShowGoshuinModal(false)}
         sessionUnlockedIds={unlockedInSessionRef.current}
         activeProfile={activeProfile}
+        sessionCheckpointIds={passedCheckpointsSessionRef.current}
+        sessionCheckpointSplits={sessionCheckpointSplits}
+        currentDistanceMeters={displayDistanceMeters}
+        currentSpeedKmh={effectiveSpeedKmh}
+        onPreviewApproach={
+          metrics.distanceMeters <= 10 ? handlePreviewApproachCheckpoint : undefined
+        }
       />
 
-      {/* SCENIC POSTCARD PREVIEW & DIRECT SAVE MODAL (iPad & Mobile Safe) */}
-      {postcardPreviewUrl && (
-        <div 
-          className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/75 backdrop-blur-md animate-in fade-in duration-200"
-          onClick={() => setPostcardPreviewUrl(null)}
-        >
-          <div 
-            className="relative max-w-2xl w-full bg-[#FAF7F2] rounded-3xl p-4 sm:p-6 border-2 border-[#E7DFD5] shadow-2xl space-y-3.5 select-none text-[#2C2621]"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {/* Header */}
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <span className="text-xl">📸</span>
-                <div>
-                  <h3 className="text-base sm:text-lg font-black text-[#2C2621]">
-                    บันทึกภาพความทรงจำ Scenic Run
-                  </h3>
-                  <p className="text-[11px] text-[#8C827A]">
-                    ภาพความทรงจำพร้อมสถิติวิ่งและตราประทับ สำหรับแชร์ลง Instagram Story หรือบันทึกเก็บไว้
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPostcardPreviewUrl(null)}
-                className="p-1.5 rounded-xl bg-white/80 hover:bg-white text-[#8C827A] hover:text-[#2C2621] transition-all cursor-pointer shadow-cozy-sm"
-                title="ปิด"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            {/* Format Switcher Tabs: 9:16 IG Story vs 3:2 Landscape */}
-            <div className="flex items-center gap-1.5 p-1 bg-[#EDE6DC]/80 rounded-2xl w-fit">
-              <button
-                type="button"
-                onClick={() => renderPostcardFromSnapshot('story')}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                  postcardFormat === 'story'
-                    ? 'bg-[#52796F] text-white shadow-cozy-sm'
-                    : 'text-[#6B635B] hover:text-[#2C2621]'
-                }`}
-              >
-                <Smartphone className="w-3.5 h-3.5" />
-                <span>สตอรี่แนวตั้ง (9:16 IG Story)</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => renderPostcardFromSnapshot('landscape')}
-                className={`px-3.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer ${
-                  postcardFormat === 'landscape'
-                    ? 'bg-[#52796F] text-white shadow-cozy-sm'
-                    : 'text-[#6B635B] hover:text-[#2C2621]'
-                }`}
-              >
-                <ImageIcon className="w-3.5 h-3.5" />
-                <span>โปสการ์ดแนวนอน (3:2)</span>
-              </button>
-            </div>
-
-            {/* Image Preview Container */}
-            <div className="relative rounded-2xl overflow-hidden shadow-cozy-lg border border-[#EDE6DC] bg-[#F7F4EE] flex items-center justify-center p-2 sm:p-3 max-h-[52vh]">
-              <img 
-                src={postcardPreviewUrl} 
-                alt="Scenic Postcard" 
-                className="max-h-[48vh] w-auto max-w-full object-contain rounded-xl block select-auto pointer-events-auto shadow-md"
-              />
-            </div>
-
-            {/* Action Buttons & iPad Tip */}
-            <div className="space-y-2 pt-1">
-              <p className="text-[11px] text-[#8C827A] text-center sm:text-left">
-                💡 <span className="font-semibold text-[#5A5047]">บน iPad/iPhone:</span> แตะภาพค้างไว้ (Long Press) เพื่อเลือก <span className="text-[#C46849] font-bold">"บันทึกรูปภาพ" (Save to Photos)</span> หรือกดปุ่มแชร์เพื่อลง Instagram Story ได้ทันที
-              </p>
-
-              <div className="flex flex-wrap items-center justify-end gap-2">
-                {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (!postcardBlob) return;
-                      try {
-                        const file = new File([postcardBlob], postcardFileName, { type: 'image/png' });
-                        if (navigator.canShare && navigator.canShare({ files: [file] })) {
-                          await navigator.share({
-                            files: [file],
-                            title: 'Treadmill Scenic Run Story',
-                            text: 'ภาพความทรงจำการวิ่ง Scenic Journey'
-                          });
-                        }
-                      } catch (e) {
-                        console.log('Share dismissed:', e);
-                      }
-                    }}
-                    className="flex-1 sm:flex-initial px-4 py-2 rounded-2xl bg-[#52796F] hover:bg-[#3B664E] text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-cozy-sm cursor-pointer"
-                  >
-                    <Share2 className="w-4 h-4" />
-                    <span>แชร์ลง Instagram Story / บันทึกรูป</span>
-                  </button>
-                )}
-
-                <a
-                  href={postcardPreviewUrl}
-                  download={postcardFileName}
-                  className="flex-1 sm:flex-initial px-4 py-2 rounded-2xl bg-[#C46849] hover:bg-[#B3392B] text-white font-bold text-xs flex items-center justify-center gap-1.5 transition-all shadow-cozy-sm cursor-pointer text-center"
-                >
-                  <Download className="w-4 h-4" />
-                  <span>ดาวน์โหลด {postcardFormat === 'story' ? 'IG Story (9:16)' : 'โปสการ์ด (3:2)'}</span>
-                </a>
-
-                <button
-                  type="button"
-                  onClick={() => setPostcardPreviewUrl(null)}
-                  className="px-4 py-2 rounded-2xl bg-[#EAE3D9] hover:bg-[#DDD5C7] text-[#5A5047] font-bold text-xs transition-all cursor-pointer"
-                >
-                  ปิดหน้าต่าง
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* UNIFIED ANIMATED SCENIC POSTCARD MODAL (GIF / MP4 Video / PNG + iPad Album Save) */}
+      <WorkoutPostcardModal
+        isOpen={Boolean(livePostcardRecord)}
+        onClose={() => setLivePostcardRecord(null)}
+        record={livePostcardRecord}
+        overrideStageId={previewStageId || getStageForDistance(displayDistanceMeters)}
+        overrideTheme={theme}
+      />
     </div>
   );
 };

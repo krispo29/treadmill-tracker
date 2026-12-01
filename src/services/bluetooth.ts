@@ -1,5 +1,5 @@
-import type { BluetoothProtocol, ConnectionStatus, PacketLog, TelemetryPoint, TreadmillMetrics } from '../types/treadmill';
-import { calculateAcsmCaloriesPerSecond, calculateFatGramsBurned } from './calculations';
+import type { BluetoothProtocol, ConnectionStatus, PacketLog, TelemetryPoint, TreadmillMetrics, UserProfile } from '../types/treadmill';
+import { calculateAcsmCaloriesPerSecond, calculateFatGramsBurned, calculateStepsForDistance } from './calculations';
 
 // Standard FTMS Service & Characteristics (128-bit lowercase standard UUIDs for 100% iOS/Bluefy compatibility)
 export const UUID_FTMS_SERVICE = '00001826-0000-1000-8000-00805f9b34fb';
@@ -50,11 +50,14 @@ class TreadmillBluetoothService {
     elevationGainMeters: 0,
     currentPaceSecPerKm: 0,
     fatGramsBurned: 0,
+    estimatedSteps: 0,
   };
 
   private timerInterval: any = null;
   private simulationInterval: any = null;
   private userWeightKg: number = 70;
+  private userHeightCm: number = 170;
+  private userGender: 'male' | 'female' | 'other' = 'other';
   private lastTickTime: number = Date.now();
   private sessionPacketLogs: PacketLog[] = [];
 
@@ -76,6 +79,12 @@ class TreadmillBluetoothService {
 
   public setUserWeight(weight: number) {
     this.userWeightKg = weight;
+  }
+
+  public setUserProfile(profile: Pick<UserProfile, 'weightKg' | 'heightCm' | 'gender'>) {
+    this.userWeightKg = profile.weightKg || 70;
+    this.userHeightCm = profile.heightCm || 170;
+    this.userGender = profile.gender || 'other';
   }
 
   public isSupported(): boolean {
@@ -571,6 +580,7 @@ class TreadmillBluetoothService {
       elevationGainMeters: 0,
       currentPaceSecPerKm: 0,
       fatGramsBurned: 0,
+      estimatedSteps: 0,
     };
     if (this.onDataCallback) {
       this.onDataCallback({ ...this.metrics });
@@ -703,6 +713,13 @@ class TreadmillBluetoothService {
           effectiveSpeed,
           this.metrics.inclineLevel
         );
+        this.metrics.estimatedSteps += calculateStepsForDistance(
+          distJump,
+          effectiveSpeed,
+          this.metrics.inclineLevel,
+          this.userHeightCm,
+          this.userGender
+        );
       }
       this.metrics.distanceMeters = parsedDist;
     }
@@ -784,7 +801,10 @@ class TreadmillBluetoothService {
         `Speed: ${this.metrics.speedKmh} km/h | Incline: ${this.metrics.inclineLevel} | Dist: ${this.metrics.distanceMeters}m | Time: ${this.metrics.elapsedSeconds}s`
       );
       if (this.onDataCallback) {
-        this.onDataCallback({ ...this.metrics });
+        this.onDataCallback({
+          ...this.metrics,
+          estimatedSteps: Math.round(this.metrics.estimatedSteps),
+        });
       }
     } else {
       // Secondary packet (e.g. 01 20 00 00 00) - does not contain speed, do NOT wipe speedKmh
@@ -886,6 +906,15 @@ class TreadmillBluetoothService {
         this.metrics.inclineLevel
       );
 
+      // Estimated steps based on distance delta, speed, incline, and user height/gender
+      this.metrics.estimatedSteps += calculateStepsForDistance(
+        distanceDeltaMeters,
+        this.metrics.speedKmh,
+        this.metrics.inclineLevel,
+        this.userHeightCm,
+        this.userGender
+      );
+
       // Pace
       this.metrics.currentPaceSecPerKm = Math.round(3600 / this.metrics.speedKmh);
 
@@ -893,6 +922,7 @@ class TreadmillBluetoothService {
         this.onDataCallback({
           ...this.metrics,
           elapsedSeconds: Math.round(this.metrics.elapsedSeconds),
+          estimatedSteps: Math.round(this.metrics.estimatedSteps),
         });
       }
 

@@ -2,7 +2,7 @@ import { neon, neonConfig } from '@neondatabase/serverless';
 import type { WorkoutRecord, DatabaseStats } from '../types/database';
 import type { UserProfile, WorkoutGoal, PacketLog } from '../types/treadmill';
 import type { WorkoutProgram } from '../types/workout';
-import { calculateAcsmCaloriesPerSecond, calculateFatGramsBurned } from './calculations';
+import { calculateAcsmCaloriesPerSecond, calculateFatGramsBurned, calculateStepsForDistance, getWorkoutSteps } from './calculations';
 
 // Disable browser warning for personal client app
 neonConfig.disableWarningInBrowsers = true;
@@ -12,6 +12,7 @@ const NEON_URL_KEY = 'neon_database_url';
 
 class NeonDatabaseService {
   private customUrl: string = '';
+  private schemaInitPromises = new Map<string, Promise<void>>();
 
   constructor() {
     if (typeof window !== 'undefined') {
@@ -64,9 +65,24 @@ class NeonDatabaseService {
   }
 
   /**
-   * Initializes or upgrades the PostgreSQL table schema
+   * Initializes or upgrades the PostgreSQL table schema (cached per connection URL)
    */
   public async initSchema(urlOverride?: string): Promise<void> {
+    const targetUrl = (urlOverride || this.customUrl).trim();
+    const existing = this.schemaInitPromises.get(targetUrl);
+    if (existing) {
+      return existing;
+    }
+
+    const initPromise = this.runSchemaMigrations(urlOverride).catch((err) => {
+      this.schemaInitPromises.delete(targetUrl);
+      throw err;
+    });
+    this.schemaInitPromises.set(targetUrl, initPromise);
+    return initPromise;
+  }
+
+  private async runSchemaMigrations(urlOverride?: string): Promise<void> {
     const sql = this.getClient(urlOverride);
     
     // Create base table if not exists
@@ -84,6 +100,7 @@ class NeonDatabaseService {
         avg_incline NUMERIC NOT NULL,
         max_incline INTEGER NOT NULL,
         fat_grams_burned NUMERIC NOT NULL,
+        estimated_steps INTEGER,
         user_id TEXT,
         user_name TEXT,
         user_avatar TEXT,
@@ -105,6 +122,7 @@ class NeonDatabaseService {
     await sql`ALTER TABLE treadmill_workouts ADD COLUMN IF NOT EXISTS user_age INTEGER;`;
     await sql`ALTER TABLE treadmill_workouts ADD COLUMN IF NOT EXISTS user_gender TEXT;`;
     await sql`ALTER TABLE treadmill_workouts ADD COLUMN IF NOT EXISTS user_bmi NUMERIC;`;
+    await sql`ALTER TABLE treadmill_workouts ADD COLUMN IF NOT EXISTS estimated_steps INTEGER;`;
 
     // Create treadmill_profiles table in Neon
     await sql`
@@ -159,6 +177,16 @@ class NeonDatabaseService {
         achievement_id TEXT NOT NULL,
         unlocked_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
         PRIMARY KEY (user_id, achievement_id)
+      );
+    `;
+
+    // Create treadmill_omiyage table in Neon (Per-Profile Isolated Roadside Souvenirs)
+    await sql`
+      CREATE TABLE IF NOT EXISTS treadmill_omiyage (
+        user_id TEXT NOT NULL,
+        omiyage_id TEXT NOT NULL,
+        unlocked_at TIMESTAMP WITH TIME ZONE DEFAULT NOW(),
+        PRIMARY KEY (user_id, omiyage_id)
       );
     `;
 
@@ -342,6 +370,43 @@ class NeonDatabaseService {
   }
 
   // ==========================================
+  // OMIYAGE SOUVENIRS CRUD (Per-Profile Isolation)
+  // ==========================================
+  public async getOmiyage(userId: string): Promise<string[]> {
+    if (this.isConfigured() && userId) {
+      try {
+        const sql = this.getClient();
+        await this.initSchema();
+        const rows = await sql`
+          SELECT omiyage_id FROM treadmill_omiyage WHERE user_id = ${userId};
+        `;
+        if (rows && rows.length > 0) {
+          return rows.map((r: any) => r.omiyage_id);
+        }
+      } catch (err) {
+        console.warn('Neon getOmiyage error:', err);
+      }
+    }
+    return [];
+  }
+
+  public async saveOmiyage(userId: string, omiyageId: string): Promise<void> {
+    if (this.isConfigured() && userId && omiyageId) {
+      try {
+        const sql = this.getClient();
+        await this.initSchema();
+        await sql`
+          INSERT INTO treadmill_omiyage (user_id, omiyage_id, unlocked_at)
+          VALUES (${userId}, ${omiyageId}, NOW())
+          ON CONFLICT (user_id, omiyage_id) DO NOTHING;
+        `;
+      } catch (err) {
+        console.error('Neon saveOmiyage error:', err);
+      }
+    }
+  }
+
+  // ==========================================
   // PROGRAM CRUD (100% Neon Database Driven)
   // ==========================================
   public async getPrograms(): Promise<WorkoutProgram[]> {
@@ -429,7 +494,7 @@ class NeonDatabaseService {
           INSERT INTO treadmill_workouts (
             id, created_at, program_name, duration_seconds, distance_meters,
             calories_burned, elevation_gain_meters, avg_speed_kmh, max_speed_kmh,
-            avg_incline, max_incline, fat_grams_burned,
+            avg_incline, max_incline, fat_grams_burned, estimated_steps,
             user_id, user_name, user_avatar,
             user_weight_kg, user_height_cm, user_age, user_gender, user_bmi, notes
           ) VALUES (
@@ -437,6 +502,7 @@ class NeonDatabaseService {
             ${workout.duration_seconds}, ${workout.distance_meters}, ${workout.calories_burned},
             ${workout.elevation_gain_meters}, ${workout.avg_speed_kmh}, ${workout.max_speed_kmh},
             ${workout.avg_incline}, ${workout.max_incline}, ${workout.fat_grams_burned},
+            ${workout.estimated_steps ?? null},
             ${workout.user_id || null}, ${workout.user_name || null}, ${workout.user_avatar || null},
             ${workout.user_weight_kg || null}, ${workout.user_height_cm || null},
             ${workout.user_age || null}, ${workout.user_gender || null},
@@ -448,6 +514,7 @@ class NeonDatabaseService {
             distance_meters = EXCLUDED.distance_meters,
             calories_burned = EXCLUDED.calories_burned,
             elevation_gain_meters = EXCLUDED.elevation_gain_meters,
+            estimated_steps = EXCLUDED.estimated_steps,
             user_id = EXCLUDED.user_id,
             user_name = EXCLUDED.user_name,
             user_avatar = EXCLUDED.user_avatar,
@@ -499,6 +566,7 @@ class NeonDatabaseService {
             avg_incline: Number(r.avg_incline),
             max_incline: Number(r.max_incline),
             fat_grams_burned: Number(r.fat_grams_burned),
+            estimated_steps: r.estimated_steps != null ? Number(r.estimated_steps) : undefined,
             user_id: r.user_id || undefined,
             user_name: r.user_name || undefined,
             user_avatar: r.user_avatar || undefined,
@@ -565,6 +633,7 @@ class NeonDatabaseService {
             avg_incline = ${updatedWorkout.avg_incline},
             max_incline = ${updatedWorkout.max_incline},
             fat_grams_burned = ${updatedWorkout.fat_grams_burned},
+            estimated_steps = ${updatedWorkout.estimated_steps ?? null},
             user_id = ${updatedWorkout.user_id},
             user_name = ${updatedWorkout.user_name},
             user_avatar = ${updatedWorkout.user_avatar},
@@ -599,6 +668,7 @@ class NeonDatabaseService {
 
     let newCalories = workout.calories_burned;
     let newFatGrams = workout.fat_grams_burned;
+    let newEstimatedSteps = workout.estimated_steps;
 
     if (recalculateCalories && newWeight > 0) {
       const avgGrade = workout.distance_meters > 0 
@@ -607,6 +677,15 @@ class NeonDatabaseService {
       const calPerSec = calculateAcsmCaloriesPerSecond(workout.avg_speed_kmh, avgGrade, newWeight);
       newCalories = Number((calPerSec * workout.duration_seconds).toFixed(1));
       newFatGrams = calculateFatGramsBurned(newCalories, workout.avg_speed_kmh, workout.avg_incline);
+      newEstimatedSteps = Math.round(
+        calculateStepsForDistance(
+          workout.distance_meters,
+          workout.avg_speed_kmh || 4.0,
+          workout.avg_incline || 0,
+          profile.heightCm,
+          profile.gender
+        )
+      );
     }
 
     const updatedWorkout: WorkoutRecord = {
@@ -621,6 +700,7 @@ class NeonDatabaseService {
       user_bmi: newBmi,
       calories_burned: newCalories,
       fat_grams_burned: newFatGrams,
+      estimated_steps: newEstimatedSteps,
     };
 
     this.saveToLocal(updatedWorkout);
@@ -639,7 +719,8 @@ class NeonDatabaseService {
               user_gender = ${updatedWorkout.user_gender},
               user_bmi = ${updatedWorkout.user_bmi},
               calories_burned = ${updatedWorkout.calories_burned},
-              fat_grams_burned = ${updatedWorkout.fat_grams_burned}
+              fat_grams_burned = ${updatedWorkout.fat_grams_burned},
+              estimated_steps = ${updatedWorkout.estimated_steps ?? null}
           WHERE id = ${id};
         `;
       } catch (err) {
@@ -659,6 +740,7 @@ class NeonDatabaseService {
         acc.totalCalories += w.calories_burned;
         acc.totalFatGrams += w.fat_grams_burned;
         acc.totalDurationSeconds += w.duration_seconds;
+        acc.totalSteps += getWorkoutSteps(w);
         return acc;
       },
       {
@@ -668,6 +750,7 @@ class NeonDatabaseService {
         totalCalories: 0,
         totalFatGrams: 0,
         totalDurationSeconds: 0,
+        totalSteps: 0,
       }
     );
   }
@@ -705,6 +788,7 @@ class NeonDatabaseService {
       'Program',
       'Duration (min)',
       'Distance (km)',
+      'Estimated Steps',
       'Calories (kcal)',
       'Elevation (m)',
       'Fat Burned (g)',
@@ -723,6 +807,7 @@ class NeonDatabaseService {
       `"${w.program_name.replace(/"/g, '""')}"`,
       (w.duration_seconds / 60).toFixed(1),
       (w.distance_meters / 1000).toFixed(2),
+      getWorkoutSteps(w),
       Math.round(w.calories_burned),
       Math.round(w.elevation_gain_meters),
       w.fat_grams_burned.toFixed(1),

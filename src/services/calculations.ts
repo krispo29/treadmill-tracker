@@ -4,6 +4,7 @@
  */
 
 import type { TreadmillMetrics, WorkoutGoal, UserProfile, UserPhysiology } from '../types/treadmill';
+import type { WorkoutRecord } from '../types/database';
 
 /**
  * Calculates Caloric burn rate (kcal per minute) taking Incline & Speed into account.
@@ -109,6 +110,72 @@ export function calculateFatGramsBurned(
 
   const fatCalories = calories * fatRatio;
   return Number((fatCalories / 9.0).toFixed(1));
+}
+
+/**
+ * Estimates single step length (in meters) from height, gender, speed, and incline.
+ * Walking (<= 6.0 km/h): ~0.413-0.415 * height, scaled gently by speed and incline.
+ * Running (> 6.0 km/h): lengthens progressively with running speed.
+ */
+export function estimateStepLengthMeters(
+  speedKmh: number,
+  inclineLevel: number = 0,
+  heightCm: number = 170,
+  gender: string = 'other'
+): number {
+  const safeHeightM = (heightCm > 100 && heightCm < 250 ? heightCm : 170) / 100;
+  const safeSpeed = Math.max(0.5, speedKmh || 4.0);
+
+  let stepLength: number;
+  if (safeSpeed <= 6.0) {
+    const baseFactor = gender === 'male' ? 0.415 : gender === 'female' ? 0.413 : 0.414;
+    const speedAdj = Math.min(1.12, Math.max(0.82, 0.85 + (safeSpeed / 4.5) * 0.15));
+    stepLength = safeHeightM * baseFactor * speedAdj;
+  } else {
+    const runFactor = 0.45 + Math.min(0.45, ((safeSpeed - 6.0) / 10.0) * 0.40);
+    stepLength = safeHeightM * runFactor;
+  }
+
+  // Uphill incline slightly shortens stride length (~0.8% per level, capped at 12%)
+  const inclineAdj = 1 - Math.min(0.12, Math.max(0, inclineLevel) * 0.008);
+  return Math.min(1.8, Math.max(0.45, stepLength * inclineAdj));
+}
+
+/**
+ * Calculates estimated steps for a given distance segment (floating-point for smooth accumulation).
+ */
+export function calculateStepsForDistance(
+  distanceMeters: number,
+  speedKmh: number,
+  inclineLevel: number = 0,
+  heightCm: number = 170,
+  gender: string = 'other'
+): number {
+  if (distanceMeters <= 0) return 0;
+  const stepLength = estimateStepLengthMeters(speedKmh, inclineLevel, heightCm, gender);
+  return distanceMeters / stepLength;
+}
+
+/**
+ * Returns stored estimated_steps if available, or computes a retroactive estimate for older records.
+ */
+export function getWorkoutSteps(workout: Pick<
+  WorkoutRecord,
+  'estimated_steps' | 'distance_meters' | 'avg_speed_kmh' | 'avg_incline' | 'user_height_cm' | 'user_gender'
+>): number {
+  if (typeof workout.estimated_steps === 'number' && workout.estimated_steps > 0) {
+    return Math.round(workout.estimated_steps);
+  }
+  if (!workout.distance_meters || workout.distance_meters <= 0) return 0;
+  return Math.round(
+    calculateStepsForDistance(
+      workout.distance_meters,
+      workout.avg_speed_kmh || 4.0,
+      workout.avg_incline || 0,
+      workout.user_height_cm || 170,
+      workout.user_gender || 'other'
+    )
+  );
 }
 
 /**
